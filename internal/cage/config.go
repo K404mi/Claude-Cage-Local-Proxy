@@ -98,7 +98,7 @@ func (c Config) Validate() error {
 	if u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("proxy URL must not contain a path, query or fragment")
 	}
-	if _, err := validDoH(c.DNSURL); err != nil {
+	if _, err := validEncryptedDNS(c.DNSURL); err != nil {
 		return err
 	}
 	if err := c.DNS.Validate(); err != nil {

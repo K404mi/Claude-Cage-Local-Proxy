@@ -36,6 +36,7 @@ type Egress struct {
 	dnsPreferred     atomic.Int32
 	dnsPrimaryRetry  atomic.Int64
 	client           *http.Client
+	dot              dotPool
 	public           netguard.Policy
 	connect          proxy.ContextDialer
 	splitClientHello bool
@@ -99,6 +100,14 @@ func NewEgress(c Config) (*Egress, error) {
 	}
 	e.client = &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: nil, DialContext: e.DialContext, ForceAttemptHTTP2: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("DNS redirect refused") }}
 	return e, nil
+}
+
+// CloseIdleConnections releases idle HTTP (DoH) and TLS (DoT) upstream sockets.
+func (e *Egress) CloseIdleConnections() {
+	if e.client != nil {
+		e.client.CloseIdleConnections()
+	}
+	e.dot.closeAll()
 }
 
 func (e *Egress) wrapConn(conn net.Conn) net.Conn {
@@ -322,7 +331,7 @@ func (e *Egress) ExchangeDNS(ctx context.Context, q *dns.Msg) (*dns.Msg, error) 
 			}
 			continue
 		}
-		e.client.CloseIdleConnections()
+		e.CloseIdleConnections()
 		if attempt < 2 && attempt+1 < attempts && !failover {
 			select {
 			case <-ctx.Done():
@@ -381,6 +390,9 @@ func (e *Egress) dnsUnavailable(cause error) error {
 }
 
 func (e *Egress) exchangeDNSOnce(ctx context.Context, endpoint string, origID uint16, wire []byte) (*dns.Msg, bool, string, error) {
+	if isDoTEndpoint(endpoint) {
+		return e.exchangeDoTOnce(ctx, endpoint, origID, wire)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(wire))
 	if err != nil {
 		return nil, false, "invalid_request", errors.New("invalid DNS request")

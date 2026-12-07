@@ -99,8 +99,8 @@ func NewEgressGate(cfg Config) (*EgressGate, error) {
 	g := &EgressGate{config: cfg, raw: raw, diagnostic: diagnostic, failedDiagnostic: failed,
 		epochContext: ctx, cancel: cancel, connections: make(map[*gateConn]struct{}),
 		state: GateStatus{Policy: SafetyPolicyVersion, RunID: hex.EncodeToString(id[:]), Configuration: cfg.Fingerprint(), Mode: GateClosed, Reason: "等待关键检查"}}
-	// DoH pools must obey revocation too; only this private transport can dial
-	// the configured resolver hostname without accepting a guest-supplied host.
+	// DoH and DoT pools must obey revocation too; only this private transport can
+	// dial the configured resolver hostname without accepting a guest-supplied host.
 	raw.client.Transport.(*http.Transport).DialContext = g.dialDNS
 	return g, nil
 }
@@ -135,17 +135,19 @@ func (g *EgressGate) SyncProxyRevision(cfg Config) error {
 	g.state.Configuration = cfg.Fingerprint()
 	g.state.Report = nil
 	g.mu.Unlock()
-	closeGateConnections(connections)
+	g.closeRevoked(connections)
 	return nil
 }
 
 func (g *EgressGate) Status() GateStatus {
 	g.mu.Lock()
 	var expired []*gateConn
+	revoked := false
 	if g.state.Mode != GateClosed && !g.leaseActiveLocked() {
 		// A status request can arrive before the lease timer runs after wake.
 		// Publish the actual closure and epoch that a recovery check must use.
 		expired = g.transitionLocked(GateClosed, false, "检查或监测授权已到期")
+		revoked = true
 	}
 	s := g.state
 	s.SupportsObservedClose = true
@@ -162,7 +164,9 @@ func (g *EgressGate) Status() GateStatus {
 		s.Report = &r
 	}
 	g.mu.Unlock()
-	closeGateConnections(expired)
+	if revoked {
+		g.closeRevoked(expired)
+	}
 	return s
 }
 
@@ -196,7 +200,7 @@ func (g *EgressGate) armUntilLocked(until time.Time) {
 		}
 		connections := g.transitionLocked(GateClosed, false, "检查或监测授权已到期")
 		g.mu.Unlock()
-		closeGateConnections(connections)
+		g.closeRevoked(connections)
 	})
 }
 
@@ -230,11 +234,20 @@ func closeGateConnections(connections []*gateConn) {
 	}
 }
 
+// closeRevoked must be called after releasing g.mu to avoid lock inversion
+// between g.mu, gateConn.Close, and g.raw's idle DoH/DoT connection pools.
+func (g *EgressGate) closeRevoked(connections []*gateConn) {
+	closeGateConnections(connections)
+	if g.raw != nil {
+		g.raw.CloseIdleConnections()
+	}
+}
+
 func (g *EgressGate) Close(reason string) {
 	g.mu.Lock()
 	connections := g.transitionLocked(GateClosed, false, reason)
 	g.mu.Unlock()
-	closeGateConnections(connections)
+	g.closeRevoked(connections)
 }
 
 // closeObserved revokes only the authorization sampled by the controller.
@@ -247,7 +260,7 @@ func (g *EgressGate) closeObserved(runID, configuration string, epoch uint64, re
 	}
 	connections := g.transitionLocked(GateClosed, false, reason)
 	g.mu.Unlock()
-	closeGateConnections(connections)
+	g.closeRevoked(connections)
 	return true
 }
 
@@ -263,7 +276,7 @@ func (g *EgressGate) BeginCheck() error {
 	g.probeRequests = 0
 	g.armLocked(3 * time.Minute)
 	g.mu.Unlock()
-	closeGateConnections(connections)
+	g.closeRevoked(connections)
 	return nil
 }
 
@@ -283,7 +296,7 @@ func (g *EgressGate) setFault(fault bool, expectedEpoch *uint64) error {
 	connections := g.transitionLocked(GateChecking, fault, "关键检查进行中")
 	g.armUntilLocked(until)
 	g.mu.Unlock()
-	closeGateConnections(connections)
+	g.closeRevoked(connections)
 	return nil
 }
 
@@ -303,7 +316,7 @@ func (g *EgressGate) Grant(report SafetyReport) error {
 	g.state.Report = &report
 	g.armReportLeaseLocked(report)
 	g.mu.Unlock()
-	closeGateConnections(connections)
+	g.closeRevoked(connections)
 	return nil
 }
 

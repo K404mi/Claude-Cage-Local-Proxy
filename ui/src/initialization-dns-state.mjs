@@ -28,7 +28,7 @@ export function dnsHostSummary(raw = "") {
   try {
     return new URL(text).host;
   } catch {
-    return text.replace(/^https?:\/\//i, "").split(/[/?#]/)[0];
+    return text.replace(/^(?:https?|tls):\/\//i, "").split(/[/?#]/)[0];
   }
 }
 

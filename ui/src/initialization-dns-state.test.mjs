@@ -34,6 +34,8 @@ test("cleanFallbackLines trims, skips blanks, and preserves first-seen order", (
 test("dnsHostSummary returns only host without URL path or query parameters", () => {
   assert.equal(dnsHostSummary("https://dns.nextdns.io/secret123?token=abc"), "dns.nextdns.io");
   assert.equal(dnsHostSummary("https://1.1.1.1/dns-query"), "1.1.1.1");
+  assert.equal(dnsHostSummary("tls://dns.quad9.net"), "dns.quad9.net");
+  assert.equal(dnsHostSummary("tls://9.9.9.9:853"), "9.9.9.9:853");
   assert.equal(dnsHostSummary("dns.quad9.net/dns-query"), "dns.quad9.net");
   assert.equal(dnsHostSummary(""), "");
 });

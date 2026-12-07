@@ -440,7 +440,7 @@ export function SettingsPanel({
                   <summary>
                     <SlidersHorizontal size={15} />
                     <span>{tr("加密 DNS")}</span>
-                    <small>{draft.dns_url ? draft.dns_url.replace(/^https?:\/\//, "").split("/")[0] : ""}</small>
+                    <small>{draft.dns_url ? draft.dns_url.replace(/^(?:https?|tls):\/\//i, "").split("/")[0] : ""}</small>
                     <ChevronDown size={15} className="settings-disclosure-chevron" />
                   </summary>
                   <div className="settings-disclosure-body">

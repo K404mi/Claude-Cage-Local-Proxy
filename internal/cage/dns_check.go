@@ -149,6 +149,10 @@ func (e *Egress) checkOneDNSEndpoint(ctx context.Context, client *http.Client, e
 	attemptCtx, cancel := context.WithTimeout(ctx, dnsCheckEndpointTimeout)
 	defer cancel()
 
+	if isDoTEndpoint(endpoint) {
+		return e.checkOneDoTEndpoint(attemptCtx, started, endpoint, item, wire)
+	}
+
 	var tlsStarted, tlsDone atomic.Bool
 	traceCtx := httptrace.WithClientTrace(attemptCtx, &httptrace.ClientTrace{
 		TLSHandshakeStart: func() {
@@ -200,12 +204,46 @@ func (e *Egress) checkOneDNSEndpoint(ctx context.Context, client *http.Client, e
 		return item, false
 	}
 
+	return e.finishDNSCheckReply(started, item, body), false
+}
+
+func (e *Egress) checkOneDoTEndpoint(attemptCtx context.Context, started time.Time, endpoint string, item DNSEndpointCheck, wire []byte) (DNSEndpointCheck, bool) {
+	addr, serverName, err := dotTarget(endpoint)
+	if err != nil {
+		item.Status = DNSCheckConnection
+		item.Detail = "connection"
+		item.DurationMS = time.Since(started).Milliseconds()
+		return item, false
+	}
+	tlsConn, handshakeFailed, err := e.dialDoT(attemptCtx, addr, serverName)
+	if err != nil {
+		item.Status = DNSCheckConnection
+		item.Detail = classifyDNSCheckConnectionError(attemptCtx, err, handshakeFailed)
+		if handshakeFailed && connectionInterrupted(err) && coreInterfaceDialRefused(started) {
+			item.Detail = "interface"
+		}
+		item.DurationMS = time.Since(started).Milliseconds()
+		return item, handshakeFailed && (connectionInterrupted(err) || item.Detail == "timeout")
+	}
+	defer tlsConn.Close()
+
+	body, _, err := exchangeDoTConn(attemptCtx, tlsConn, wire)
+	if err != nil {
+		item.Status = DNSCheckConnection
+		item.Detail = classifyDNSCheckConnectionError(attemptCtx, err, false)
+		item.DurationMS = time.Since(started).Milliseconds()
+		return item, false
+	}
+	return e.finishDNSCheckReply(started, item, body), false
+}
+
+func (e *Egress) finishDNSCheckReply(started time.Time, item DNSEndpointCheck, body []byte) DNSEndpointCheck {
 	reply := new(dns.Msg)
 	if err := reply.Unpack(body); err != nil || !reply.Response || reply.Id != 0 {
 		item.Status = DNSCheckResponse
 		item.Detail = "invalid_response"
 		item.DurationMS = time.Since(started).Milliseconds()
-		return item, false
+		return item
 	}
 	if reply.Rcode != dns.RcodeSuccess {
 		code := dns.RcodeToString[reply.Rcode]
@@ -215,7 +253,7 @@ func (e *Egress) checkOneDNSEndpoint(ctx context.Context, client *http.Client, e
 		item.Status = DNSCheckResponse
 		item.Detail = code
 		item.DurationMS = time.Since(started).Milliseconds()
-		return item, false
+		return item
 	}
 
 	seen := map[string]bool{}
@@ -244,11 +282,11 @@ func (e *Egress) checkOneDNSEndpoint(ctx context.Context, client *http.Client, e
 	if len(item.Addresses) == 0 {
 		item.Status = DNSCheckNoAddress
 		item.DurationMS = time.Since(started).Milliseconds()
-		return item, false
+		return item
 	}
 	item.Status = DNSCheckOK
 	item.DurationMS = time.Since(started).Milliseconds()
-	return item, false
+	return item
 }
 
 func classifyDNSCheckConnectionError(ctx context.Context, err error, tlsHandshake bool) string {

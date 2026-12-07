@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
@@ -103,14 +104,42 @@ func validDoH(raw string) (*url.URL, error) {
 	return d, nil
 }
 
+func validDoT(d *url.URL) (*url.URL, error) {
+	if d == nil || d.Scheme != "tls" || d.Hostname() == "" || d.User != nil || d.Fragment != "" || d.RawQuery != "" || d.Path != "" {
+		return nil, errors.New("DNS-over-TLS URL must be tls://host or tls://host:port without path, query, user or fragment")
+	}
+	if port := d.Port(); port != "" {
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return nil, errors.New("DNS-over-TLS URL port must be between 1 and 65535")
+		}
+	}
+	return d, nil
+}
+
+func validEncryptedDNS(raw string) (*url.URL, error) {
+	d, err := url.Parse(raw)
+	if err != nil || d == nil {
+		return nil, errors.New("DNS URL must be an HTTPS (DoH) or TLS (DoT) endpoint")
+	}
+	switch d.Scheme {
+	case "https":
+		return validDoH(raw)
+	case "tls":
+		return validDoT(d)
+	default:
+		return nil, errors.New("DNS URL must be an HTTPS (DoH) or TLS (DoT) endpoint")
+	}
+}
+
 func (o DNSOptions) Validate() error {
 	fallback, bootstrap := o.FallbackURLs(), o.BootstrapURLs()
 	if len(fallback) > maxDNSEndpoints || len(bootstrap) > maxDNSEndpoints {
 		return fmt.Errorf("备用加密 DNS 与节点域名解析各最多 %d 个", maxDNSEndpoints)
 	}
 	for _, raw := range fallback {
-		if _, err := validDoH(raw); err != nil {
-			return fmt.Errorf("备用加密 DNS 需要 HTTPS DoH 地址：%w", err)
+		if _, err := validEncryptedDNS(raw); err != nil {
+			return fmt.Errorf("备用加密 DNS 需要 HTTPS (DoH) 或 TLS (DoT) 地址：%w", err)
 		}
 	}
 	for _, raw := range bootstrap {

@@ -1,0 +1,455 @@
+name: Fork Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (optional, e.g. v0.2.5; defaults to v<VERSION>-local.<short_sha>)
+        required: false
+        type: string
+      prerelease:
+        description: Mark as prerelease (auto marks tags containing '-')
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - 'true'
+          - 'false'
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: github.repository != 'Lee-xeo/Claude-Cage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      sha: ${{ steps.meta.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve release metadata
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          version="$(tr -d '\r\n' < VERSION)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
+            echo "Invalid VERSION file content: $version" >&2
+            exit 1
+          fi
+          sha="$COMMIT_SHA"
+          short_sha="${sha:0:7}"
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            tag="$REF_NAME"
+          else
+            tag="$(printf '%s' "$INPUT_TAG" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [[ -z "$tag" ]]; then
+              tag="v${version}-local.${short_sha}"
+            fi
+          fi
+
+          if [[ ! "$tag" =~ ^v[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] || ! git check-ref-format "refs/tags/${tag}"; then
+            echo "Invalid release tag (must start with 'v' and be a valid Git tag ref): $tag" >&2
+            exit 1
+          fi
+
+          encoded_tag="$(jq -rn --arg t "$tag" '$t | @uri')"
+          pages="$(gh api --paginate --slurp "repos/${GH_REPO}/git/matching-refs/tags/${encoded_tag}")"
+          ref_json="$(jq -c --arg ref "refs/tags/${tag}" '(add // []) | map(select(.ref == $ref)) | .[0] // empty' <<< "$pages")"
+          if [[ -n "$ref_json" ]]; then
+            obj_type="$(jq -r '.object.type' <<< "$ref_json")"
+            obj_sha="$(jq -r '.object.sha' <<< "$ref_json")"
+            depth=0
+            while [[ "$obj_type" == "tag" ]]; do
+              depth=$((depth + 1))
+              if (( depth > 10 )); then
+                echo "Tag object dereference exceeded depth limit for refs/tags/${tag}" >&2
+                exit 1
+              fi
+              tag_json="$(gh api "repos/${GH_REPO}/git/tags/${obj_sha}")"
+              obj_type="$(jq -r '.object.type' <<< "$tag_json")"
+              obj_sha="$(jq -r '.object.sha' <<< "$tag_json")"
+            done
+            if [[ "$obj_type" != "commit" || ! "$obj_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "Remote tag refs/tags/${tag} points to unexpected object (type=${obj_type}, sha=${obj_sha})" >&2
+              exit 1
+            fi
+            if [[ "$obj_sha" != "$sha" ]]; then
+              echo "Refusing to build for tag ${tag}: remote refs/tags/${tag} points to ${obj_sha}, but checkout commit is ${sha}" >&2
+              exit 1
+            fi
+          fi
+
+          case "${INPUT_PRERELEASE:-auto}" in
+            true|false)
+              prerelease="$INPUT_PRERELEASE"
+              ;;
+            auto)
+              if [[ "$tag" == *-* ]]; then
+                prerelease="true"
+              else
+                prerelease="false"
+              fi
+              ;;
+            *)
+              echo "Unexpected prerelease option: $INPUT_PRERELEASE" >&2
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "sha=$sha"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved release: tag=$tag version=$version prerelease=$prerelease sha=$sha"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Run fast pre-release checks
+        run: |
+          set -euo pipefail
+          go test ./internal/managedproxy
+          go test ./internal/cage -run "DoT|EgressGateTracks"
+          node --test ui/src/proxy-server.test.mjs ui/src/initialization-dns-state.test.mjs
+
+  windows:
+    needs: prepare
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/windows-toolchain
+        with:
+          corresponding-sources: 'false'
+          setup-caches: 'true'
+      - name: Verify NSIS compiler on PATH
+        run: |
+          $nsisDir = Join-Path $env:RUNNER_TEMP 'nsis-3.13'
+          if ((Test-Path -LiteralPath (Join-Path $nsisDir 'makensis.exe') -PathType Leaf) -and -not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+            $env:PATH = $nsisDir + [IO.Path]::PathSeparator + $env:PATH
+            Add-Content -LiteralPath $env:GITHUB_PATH -Value $nsisDir
+          }
+          $makensis = Get-Command makensis.exe -ErrorAction Stop
+          Write-Host "Using NSIS compiler: $($makensis.Source)"
+      - name: Build and package unsigned Windows installer
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          ./scripts/build-windows.ps1
+          ./scripts/package-windows.ps1 -SkipBuild
+          $artifact = Join-Path $PWD "_output/releases/$env:RELEASE_VERSION/windows/Cage-$env:RELEASE_VERSION-windows-amd64-setup-unsigned.exe"
+          if (-not (Test-Path -LiteralPath $artifact -PathType Leaf) -or (Get-Item -LiteralPath $artifact).Length -le 0) {
+            throw "Expected Windows installer artifact is missing or empty: $artifact"
+          }
+          $uploadDir = Join-Path $PWD '_output/upload'
+          New-Item -ItemType Directory -Path $uploadDir -Force | Out-Null
+          Copy-Item -LiteralPath $artifact -Destination $uploadDir -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-amd64
+          path: _output/upload/Cage-*-windows-amd64-setup-unsigned.exe
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 7
+
+  macos-arm64:
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - name: Verify Apple Silicon runner
+        run: |
+          set -euo pipefail
+          [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/tailnet/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            tools/tailnet/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Build and verify ad-hoc signed macOS application
+        env:
+          CAGE_SIGNING_IDENTITY: '-'
+        run: |
+          set -euo pipefail
+          bash scripts/build-app.sh
+          codesign --verify --deep --strict _output/Cage.app
+          _output/Cage.app/Contents/Resources/cage --help >/dev/null
+          _output/Cage.app/Contents/Resources/mihomo -v
+          [[ "$(lipo -archs _output/Cage.app/Contents/MacOS/Cage)" == arm64 ]]
+      - name: Archive and verify macOS tarball
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p _output/upload
+          archive="$PWD/_output/upload/Cage-${RELEASE_VERSION}-macos-arm64-unsigned.tar.gz"
+          tar -czf "$archive" -C _output Cage.app
+          test -s "$archive"
+          check="$(mktemp -d "$RUNNER_TEMP/cage-macos-check.XXXXXX")"
+          trap 'rm -rf "$check"' EXIT
+          tar -xzf "$archive" -C "$check"
+          codesign --verify --deep --strict "$check/Cage.app"
+          for executable in \
+            Contents/MacOS/Cage \
+            Contents/Resources/cage \
+            Contents/Resources/mihomo \
+            Contents/Resources/CageUpdateInstaller; do
+            test -x "$check/Cage.app/$executable"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: _output/upload/Cage-*-macos-arm64-unsigned.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 7
+
+  linux-amd64:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    container:
+      image: ubuntu:22.04
+      options: --init --dns 1.1.1.1 --dns 8.8.8.8
+    steps:
+      - name: Install Linux build and packaging dependencies
+        run: |
+          set -euo pipefail
+          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::ForceIPv4 "true";\n' > /etc/apt/apt.conf.d/80-ci-retries
+          cat <<'EOF' > /etc/apt/cage-ubuntu-mirrors.txt
+          http://mirrors.edge.kernel.org/ubuntu/
+          http://mirrors.mit.edu/ubuntu/
+          http://mirror.math.princeton.edu/pub/ubuntu/
+          http://azure.archive.ubuntu.com/ubuntu/
+          http://archive.ubuntu.com/ubuntu/
+          EOF
+          sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu/?#mirror+file:/etc/apt/cage-ubuntu-mirrors.txt#g' /etc/apt/sources.list
+          apt-get -o APT::Update::Error-Mode=any update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libjson-glib-dev \
+            dpkg-dev curl ca-certificates git gzip tar xz-utils
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - name: Trust checkout directory in container
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/tailnet/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            tools/tailnet/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Build and package Linux Debian installer
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash scripts/build-linux.sh
+          bash scripts/package-linux.sh --skip-build
+          deb="$PWD/_output/releases/${RELEASE_VERSION}/linux/Cage-${RELEASE_VERSION}-linux-amd64.deb"
+          test -s "$deb"
+          dpkg-deb --info "$deb"
+          mkdir -p _output/upload
+          cp "$deb" _output/upload/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-amd64
+          path: _output/upload/Cage-*-linux-amd64.deb
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [prepare, windows, macos-arm64, linux-amd64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: fork-release-publish-${{ needs.prepare.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows-amd64
+          path: _output/release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: _output/release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux-amd64
+          path: _output/release-assets
+      - name: Verify artifacts and generate unified SHA256SUMS
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd _output/release-assets
+          expected=(
+            "Cage-${RELEASE_VERSION}-windows-amd64-setup-unsigned.exe"
+            "Cage-${RELEASE_VERSION}-macos-arm64-unsigned.tar.gz"
+            "Cage-${RELEASE_VERSION}-linux-amd64.deb"
+          )
+          for asset in "${expected[@]}"; do
+            if [[ ! -s "$asset" ]]; then
+              echo "Missing or empty release asset: $asset" >&2
+              ls -la
+              exit 1
+            fi
+          done
+          LC_ALL=C sha256sum "${expected[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          cd _output/release-assets
+          assets=(
+            "Cage-${RELEASE_VERSION}-windows-amd64-setup-unsigned.exe"
+            "Cage-${RELEASE_VERSION}-macos-arm64-unsigned.tar.gz"
+            "Cage-${RELEASE_VERSION}-linux-amd64.deb"
+            "SHA256SUMS"
+          )
+          disclaimer="$(cat <<EOF
+          > **Unsigned Fork Build / 非商业签名构建说明**
+          >
+          > 本 Release 由个人 Fork 仓库（\`${GH_REPO}\`）通过 GitHub Actions 自动构建（commit \`${RELEASE_SHA:0:7}\`），**未进行 Windows / Apple 商业代码签名与公证**（Windows 为未签名安装包，macOS Apple Silicon 为 ad-hoc 签名）。
+          > 下载后请先核对 \`SHA256SUMS\`，自行评估并承担使用风险。
+          EOF
+          )"
+
+          encoded_tag="$(jq -rn --arg t "$RELEASE_TAG" '$t | @uri')"
+          pages="$(gh api --paginate --slurp "repos/${GH_REPO}/git/matching-refs/tags/${encoded_tag}")"
+          ref_json="$(jq -c --arg ref "refs/tags/${RELEASE_TAG}" '(add // []) | map(select(.ref == $ref)) | .[0] // empty' <<< "$pages")"
+          if [[ -n "$ref_json" ]]; then
+            obj_type="$(jq -r '.object.type' <<< "$ref_json")"
+            obj_sha="$(jq -r '.object.sha' <<< "$ref_json")"
+            depth=0
+            while [[ "$obj_type" == "tag" ]]; do
+              depth=$((depth + 1))
+              if (( depth > 10 )); then
+                echo "Tag object dereference exceeded depth limit for refs/tags/${RELEASE_TAG}" >&2
+                exit 1
+              fi
+              tag_json="$(gh api "repos/${GH_REPO}/git/tags/${obj_sha}")"
+              obj_type="$(jq -r '.object.type' <<< "$tag_json")"
+              obj_sha="$(jq -r '.object.sha' <<< "$tag_json")"
+            done
+            if [[ "$obj_type" != "commit" || ! "$obj_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "Remote tag refs/tags/${RELEASE_TAG} points to unexpected object (type=${obj_type}, sha=${obj_sha})" >&2
+              exit 1
+            fi
+            if [[ "$obj_sha" != "$RELEASE_SHA" ]]; then
+              echo "Refusing to publish tag ${RELEASE_TAG}: remote refs/tags/${RELEASE_TAG} points to ${obj_sha}, expected built commit ${RELEASE_SHA}" >&2
+              exit 1
+            fi
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            if [[ -z "$ref_json" ]]; then
+              echo "Refusing to update existing release ${RELEASE_TAG} because remote refs/tags/${RELEASE_TAG} does not exist" >&2
+              exit 1
+            fi
+            echo "Release $RELEASE_TAG already exists for commit ${RELEASE_SHA}; uploading assets with --clobber."
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+            gh release edit "$RELEASE_TAG" --prerelease="$RELEASE_PRERELEASE"
+          else
+            create_args=(
+              "$RELEASE_TAG"
+              "${assets[@]}"
+              --target "$RELEASE_SHA"
+              --title "$RELEASE_TAG"
+              --notes "$disclaimer"
+              --generate-notes
+            )
+            if [[ "$RELEASE_PRERELEASE" == "true" ]]; then
+              create_args+=(--prerelease)
+            fi
+            gh release create "${create_args[@]}"
+          fi
+
+          release_url="$(gh release view "$RELEASE_TAG" --json url --jq .url)"
+          {
+            echo "## Fork Release Published"
+            echo "- Tag: \`${RELEASE_TAG}\`"
+            echo "- Version: \`${RELEASE_VERSION}\`"
+            echo "- Commit: \`${RELEASE_SHA}\`"
+            echo "- Prerelease: \`${RELEASE_PRERELEASE}\`"
+            echo "- URL: ${release_url}"
+          } >> "$GITHUB_STEP_SUMMARY"

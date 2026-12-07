@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isLocalListener } from "./proxy-server.mjs";
+import { isLocalListener, isLoopbackListener } from "./proxy-server.mjs";
 
 test("manual node entry identifies local addresses across numeric spellings", () => {
   for (const server of [
@@ -14,5 +14,14 @@ test("manual entry leaves other hosts and remote LAN addresses to the backend", 
   for (const server of ["", "127.proxy.example", "localhost.example", "192.168.1.47",
     "203.0.113.10", "2001:db8::1", "[::ffff:192.168.1.1]"]) {
     assert.equal(isLocalListener(server), false, server);
+  }
+});
+
+test("manual node entry distinguishes loopback addresses from unspecified addresses", () => {
+  for (const server of ["localhost", " LOCALHOST. ", "api.localhost", "127.0.0.1", "127.1", "2130706433", "::1", "[::ffff:127.0.0.1]"]) {
+    assert.equal(isLoopbackListener(server), true, server);
+  }
+  for (const server of ["", "0.0.0.0", "::", "[::ffff:0:0]", "192.168.1.47", "203.0.113.10"]) {
+    assert.equal(isLoopbackListener(server), false, server);
   }
 });

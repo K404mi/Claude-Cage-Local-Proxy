@@ -35,18 +35,19 @@ type Node struct {
 	Config map[string]any `json:"config"`
 }
 type Source struct {
-	ID        string                 `json:"id"`
-	Name      string                 `json:"name"`
-	URL       string                 `json:"url,omitempty"`
-	Interval  int                    `json:"interval_hours"`
-	Updated   time.Time              `json:"updated_at"`
-	Attempted time.Time              `json:"attempted_at"`
-	Error     string                 `json:"error,omitempty"`
-	Usage     string                 `json:"usage,omitempty"`
-	Nodes     []Node                 `json:"nodes"`
-	Skipped   []NodeIssue            `json:"skipped,omitempty"`
-	Relays    map[string]*RelayGroup `json:"relays,omitempty"`
-	NodeDNS   []string               `json:"node_dns,omitempty"`
+	ID                 string                 `json:"id"`
+	Name               string                 `json:"name"`
+	URL                string                 `json:"url,omitempty"`
+	AllowLocalUpstream bool                   `json:"allow_local_upstream,omitempty"`
+	Interval           int                    `json:"interval_hours"`
+	Updated            time.Time              `json:"updated_at"`
+	Attempted          time.Time              `json:"attempted_at"`
+	Error              string                 `json:"error,omitempty"`
+	Usage              string                 `json:"usage,omitempty"`
+	Nodes              []Node                 `json:"nodes"`
+	Skipped            []NodeIssue            `json:"skipped,omitempty"`
+	Relays             map[string]*RelayGroup `json:"relays,omitempty"`
+	NodeDNS            []string               `json:"node_dns,omitempty"`
 }
 type Store struct {
 	Version      int                          `json:"version"`
@@ -250,21 +251,30 @@ func (e *RouteRemovedError) Error() string { return e.Message }
 // pruned automatically as long as at least one usable candidate remains; the
 // pruned count is returned so the caller can inform the user.
 func (s *Store) ImportWithPruned(name, rawURL string, data []byte, id string, interval int, usage string) (int, error) {
-	return s.importSource(name, rawURL, data, id, interval, usage, false)
+	return s.importSource(name, rawURL, data, id, interval, usage, false, false)
 }
 
 // ImportDroppingRoute refreshes a source the user accepted to disconnect for.
 // A route that loses a hop is cleared as a whole rather than shortened, so
 // traffic never moves to another exit until the user applies one.
 func (s *Store) ImportDroppingRoute(name, rawURL string, data []byte, id string, interval int, usage string) (int, error) {
-	return s.importSource(name, rawURL, data, id, interval, usage, true)
+	return s.importSource(name, rawURL, data, id, interval, usage, true, false)
+}
+
+// ImportLocalUpstream imports a single manually entered local bridge node
+// (socks5 or http listening on loopback or a host unicast address). Remote
+// subscriptions, scheduled refreshes, and ordinary YAML imports must use
+// Import / ImportWithPruned / ImportDroppingRoute, which reject local targets.
+func (s *Store) ImportLocalUpstream(name string, data []byte, id string) error {
+	_, err := s.importSource(name, "", data, id, 0, "", false, true)
+	return err
 }
 
 func (s *Store) clearRoute() {
 	s.Selected, s.Chain, s.RouteHops = "", nil, nil
 }
 
-func (s *Store) importSource(name, rawURL string, data []byte, id string, interval int, usage string, dropRoute bool) (int, error) {
+func (s *Store) importSource(name, rawURL string, data []byte, id string, interval int, usage string, dropRoute bool, allowLocal bool) (int, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 100 {
 		return 0, errors.New("请填写 1–100 字节的来源名称")
@@ -272,11 +282,14 @@ func (s *Store) importSource(name, rawURL string, data []byte, id string, interv
 	if interval < 0 || interval > 168 {
 		return 0, errors.New("更新间隔应为 0–168 小时，0 表示手动更新")
 	}
+	if allowLocal && (strings.TrimSpace(rawURL) != "" || interval != 0) {
+		return 0, errors.New("仅手动填写的单个本地节点可开启本机代理放行")
+	}
 	if id == "" {
 		id = Token()[:16]
 	}
 	relays := map[string]*RelayGroup{}
-	nodes, skipped, err := parseSourceNodes(data, id, relays)
+	nodes, skipped, err := parseSourceNodes(data, id, relays, allowLocal)
 	if err != nil {
 		return 0, err
 	}
@@ -284,7 +297,15 @@ func (s *Store) importSource(name, rawURL string, data []byte, id string, interv
 	if err != nil {
 		return 0, err
 	}
-	src := Source{ID: id, Name: name, URL: rawURL, Interval: interval, Updated: time.Now(), Attempted: time.Now(), Nodes: nodes, Usage: usage, Skipped: skipped, NodeDNS: nodeDNS, Relays: relays}
+	allowSourceLocal := false
+	if allowLocal && len(nodes) == 1 && len(relays) == 0 && strings.TrimSpace(rawURL) == "" && interval == 0 {
+		server, _ := nodes[0].Config["server"].(string)
+		local := newLocalServers()
+		if local.contains(server) && isAllowedLocalNode(nodes[0].Config) {
+			allowSourceLocal = true
+		}
+	}
+	src := Source{ID: id, Name: name, URL: rawURL, AllowLocalUpstream: allowSourceLocal, Interval: interval, Updated: time.Now(), Attempted: time.Now(), Nodes: nodes, Usage: usage, Skipped: skipped, NodeDNS: nodeDNS, Relays: relays}
 	for i := range s.Sources {
 		if s.Sources[i].ID == id {
 			if len(s.RouteHops) > 0 {
@@ -492,6 +513,9 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 			}
 			config := make(map[string]any, len(n.Config))
 			for key, value := range n.Config {
+				if optionKey(key) == "allow-local-upstream" {
+					continue
+				}
 				config[key] = value
 			}
 			// Older stores may contain legacy headers accepted before normalization.

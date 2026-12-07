@@ -95,6 +95,57 @@ func legacyIPv4(host string) netip.Addr {
 	return netip.AddrFrom4(raw)
 }
 
+func isAllowedLocalAddress(server string) bool {
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(server), "."))
+	if host == "" {
+		return false
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "localhost.localdomain" || host == "ip6-localhost" || host == "ip6-loopback" {
+		return true
+	}
+	ip, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"))
+	if err != nil {
+		ip = legacyIPv4(host)
+		if !ip.IsValid() {
+			return false
+		}
+	}
+	ip = ip.WithZone("").Unmap()
+	return ip.IsLoopback() || (!ip.IsUnspecified() && !ip.IsMulticast())
+}
+
+// isAllowedLocalNode permits a single local bridge node (e.g. a custom
+// protocol client listening on 127.0.0.1, ::1, or a host unicast IP) only on
+// socks5/http endpoints. Unspecified addresses (0.0.0.0 / ::) and hostnames
+// remain rejected.
+func isAllowedLocalNode(cfg map[string]any) bool {
+	if cfg == nil {
+		return false
+	}
+	typ, _ := cfg["type"].(string)
+	if typ != "socks5" && typ != "http" {
+		return false
+	}
+	server, _ := cfg["server"].(string)
+	return isAllowedLocalAddress(server)
+}
+
+// isTrustedLocalUpstreamSource reports whether src is explicitly authorized to
+// host a manually entered local bridge node. Remote subscriptions, scheduled
+// sources, multi-node configs, and ordinary YAML imports are never trusted,
+// regardless of any allow-local-upstream key inside node configs.
+func isTrustedLocalUpstreamSource(src Source) bool {
+	return src.AllowLocalUpstream &&
+		strings.TrimSpace(src.URL) == "" &&
+		src.Interval == 0 &&
+		len(src.Nodes) == 1 &&
+		len(src.Relays) == 0
+}
+
+func allowLocalUpstreamNode(src Source, cfg map[string]any) bool {
+	return isTrustedLocalUpstreamSource(src) && isAllowedLocalNode(cfg)
+}
+
 // BlockedNodes also covers imported dialer dependencies. Retain the original
 // records and IDs so that a user can inspect and replace their saved routes.
 func (s Store) BlockedNodes() map[string]string {
@@ -110,7 +161,7 @@ func (s Store) BlockedNodes() map[string]string {
 		}
 		for _, n := range src.Nodes {
 			server, _ := n.Config["server"].(string)
-			if local.contains(server) {
+			if local.contains(server) && !allowLocalUpstreamNode(src, n.Config) {
 				blocked[n.ID] = ErrLocalProxyNode.Error()
 				queue = append(queue, n.ID)
 			}

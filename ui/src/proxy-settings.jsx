@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { SafetyMessage } from "./safety-message";
-import { isLocalListener } from "./proxy-server.mjs";
+import { isLocalListener, isLoopbackListener } from "./proxy-server.mjs";
 import { groupNodesByRegion } from "./proxy-region.mjs";
 import {
   appliedRouteTestKey,
@@ -459,11 +459,13 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
       if (manual.type === "ssh" && manual.hostKey.trim())
         node["host-key"] = manual.hostKey.split(/\r?\n/).map((key) => key.trim()).filter(Boolean);
       value = {
-        ...form,
-        name: form.name || node.name,
+        id: "",
+        name: form.name.trim() || node.name,
         url: "",
         content: JSON.stringify({ proxies: [node] }),
         interval_hours: 0,
+        host_download: false,
+        allow_local_upstream: !manualSSH,
       };
     }
     if (form.id && !form.remote && form.content.trim()) {
@@ -524,12 +526,26 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
   });
   const manualSSH = manual.type === "ssh";
   const localListener = isLocalListener(manual.server);
+  const blockedLocalListener = localListener && (manualSSH || !isLoopbackListener(manual.server));
   const manualValid = Boolean(
-    manual.name.trim() && manual.server.trim() && !localListener &&
+    manual.name.trim() && manual.server.trim() && !blockedLocalListener &&
     Number.isInteger(Number(manual.port)) && Number(manual.port) > 0 && Number(manual.port) <= 65535 &&
     (!manualSSH || manual.username.trim() &&
       (manual.sshAuth === "password" ? manual.password : manual.privateKey.includes("PRIVATE KEY"))),
   );
+  const uiLang = activeInterfaceLanguage();
+  const manualTipText =
+    uiLang === "zh-CN"
+      ? "服务器可以使用127.0.0.1，但请确保本机代理配置正确，现在就去检查。"
+      : uiLang === "zh-TW"
+        ? "伺服器可以使用127.0.0.1，但請確保本機代理設定正確，現在就去檢查。"
+        : tr("适合填入服务商提供的独立 SOCKS5 / HTTP / SSH 节点（如静态住宅 IP）；服务器请填远端 IP 或域名，不要填本机 127.0.0.1。");
+  const blockedLocalText =
+    uiLang === "zh-CN"
+      ? "我不知道你为什么要这么配，但我强烈建议你使用原版Repo。"
+      : uiLang === "zh-TW"
+        ? "我不知道你為什麼要這樣設定，但我強烈建議你使用原版Repo。"
+        : tr("这里需要节点服务器地址。本机代理端口无法用作节点。");
   useEffect(() => {
     onDirty?.(routeChanged || sourceDirty);
     return () => onDirty?.(false);
@@ -2211,7 +2227,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                   {initializing && (
                     <p className="proxy-manual-tip">
                       <Info size={14} aria-hidden="true" />
-                      <span>{tr("适合填入服务商提供的独立 SOCKS5 / HTTP / SSH 节点（如静态住宅 IP）；服务器请填远端 IP 或域名，不要填本机 127.0.0.1。")}</span>
+                      <span>{manualTipText}</span>
                     </p>
                   )}
                   <div className="field-row">
@@ -2271,7 +2287,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                       />
                     </label>
                   </div>
-                  {localListener && <p role="alert" className="proxy-source-error">{tr("这里需要节点服务器地址。本机代理端口无法用作节点。")}</p>}
+                  {blockedLocalListener && <p role="alert" className="proxy-source-error">{blockedLocalText}</p>}
                   {manualSSH && (
                     <label>
                       {tr("认证方式")}

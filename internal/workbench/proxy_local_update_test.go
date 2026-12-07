@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -220,5 +221,64 @@ func TestConfirmedRefreshAppliesTheReviewedSubscription(t *testing.T) {
 	}
 	if job := refreshProxyJob(t, s, proxyInput{ID: "remote", ConfirmRefresh: conflict.ID}); job.Error == "" {
 		t.Fatal("an applied confirmation was reused")
+	}
+}
+
+func TestWorkbenchLocalUpstreamTrustBoundary(t *testing.T) {
+	s, a := localUpdateServer(t)
+
+	// Ordinary pasted YAML cannot self-authorize a local loopback node.
+	selfAuthYAML := `proxies: [{name: sneak, type: socks5, server: 127.0.0.1, port: 10808, allow-local-upstream: true}]`
+	if err := s.changeProxy("import", proxyInput{Name: "pasted", Content: selfAuthYAML}, nil); !errors.Is(err, managedproxy.ErrLocalProxyNode) {
+		t.Fatalf("pasted YAML self-authorized local node: %v", err)
+	}
+
+	// Remote subscription refresh cannot hijack an existing remote node to 127.0.0.1 via allow-local-upstream: true.
+	oldFetch := fetchProxySource
+	t.Cleanup(func() { fetchProxySource = oldFetch })
+	fetchProxySource = func(context.Context, *http.Client, string) ([]byte, string, error) {
+		return []byte(`proxies: [{name: R, type: socks5, server: 127.0.0.1, port: 10808, allow-local-upstream: true}]`), "", nil
+	}
+	if err := s.changeProxy("refresh", proxyInput{ID: "remote", HostDownload: true}, nil); !errors.Is(err, managedproxy.ErrLocalProxyNode) {
+		t.Fatalf("remote refresh hijacked node with local address: %v", err)
+	}
+	if got := nodeConfig(t, s, "remote", "R")["server"]; got != "203.0.113.10" {
+		t.Fatalf("rejected remote hijack mutated node R: %v", got)
+	}
+
+	// Ordinary local source cannot pivot to 127.0.0.1 via edit-node.
+	if err := s.changeProxy("edit-node", proxyInput{ID: "local", NodeID: a, Server: "127.0.0.1", ServerPort: 10808}, nil); !errors.Is(err, managedproxy.ErrLocalProxyNode) {
+		t.Fatalf("edit-node on untrusted local source accepted 127.0.0.1: %v", err)
+	}
+
+	// Explicit trusted manual local-node import succeeds and records source-level trust without storing allow-local-upstream in node config.
+	manualJSON := `{"proxies":[{"name":"local-bridge","type":"socks5","server":"127.0.0.1","port":10808}]}`
+	if err := s.changeProxy("import", proxyInput{Name: "local-bridge", Content: manualJSON, AllowLocalUpstream: true}, nil); err != nil {
+		t.Fatalf("manual local upstream import failed: %v", err)
+	}
+	p, err := managedproxy.Load(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manualSrc managedproxy.Source
+	for _, src := range p.Sources {
+		if src.Name == "local-bridge" {
+			manualSrc = src
+			break
+		}
+	}
+	if manualSrc.ID == "" || !manualSrc.AllowLocalUpstream || len(manualSrc.Nodes) != 1 {
+		t.Fatalf("manual local source missing trusted flag: %+v", manualSrc)
+	}
+	if _, leaked := manualSrc.Nodes[0].Config["allow-local-upstream"]; leaked {
+		t.Fatalf("node config leaked allow-local-upstream key: %+v", manualSrc.Nodes[0].Config)
+	}
+
+	// Editing the trusted manual local node's loopback port succeeds, while unspecified 0.0.0.0 is still rejected.
+	if err := s.changeProxy("edit-node", proxyInput{ID: manualSrc.ID, NodeID: manualSrc.Nodes[0].ID, Server: "::1", ServerPort: 10809}, nil); err != nil {
+		t.Fatalf("edit-node on trusted manual local source failed: %v", err)
+	}
+	if err := s.changeProxy("edit-node", proxyInput{ID: manualSrc.ID, NodeID: manualSrc.Nodes[0].ID, Server: "0.0.0.0", ServerPort: 10809}, nil); !errors.Is(err, managedproxy.ErrLocalProxyNode) {
+		t.Fatalf("edit-node on trusted manual local source accepted 0.0.0.0: %v", err)
 	}
 }

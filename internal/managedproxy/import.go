@@ -49,10 +49,10 @@ func Parse(data []byte, sourceID string) ([]Node, error) {
 // Node import keeps remote files from changing listeners, routes, or file paths.
 // Store.Import separately adopts the bounded source-specific node resolver list.
 func parseNodes(data []byte, sourceID string) ([]Node, []NodeIssue, error) {
-	return parseSourceNodes(data, sourceID, map[string]*RelayGroup{})
+	return parseSourceNodes(data, sourceID, map[string]*RelayGroup{}, false)
 }
 
-func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGroup) ([]Node, []NodeIssue, error) {
+func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGroup, allowLocal bool) ([]Node, []NodeIssue, error) {
 	if len(data) == 0 || len(data) > MaxImport {
 		return nil, nil, errors.New("配置为空或超过 8 MiB")
 	}
@@ -86,6 +86,9 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 	if len(proxies) == 0 || len(proxies) > 3000 {
 		return nil, nil, errors.New("配置需要包含 1–3000 个 proxies 节点；仅含远程 provider 的配置请改为导入节点订阅链接")
 	}
+	if allowLocal && (len(proxies) != 1 || len(input.Groups) > 0 || !input.Providers.IsZero()) {
+		return nil, nil, errors.New("手动本机节点模式一次只能添加单个 SOCKS5 或 HTTP 节点")
+	}
 	types := map[string]bool{}
 	for _, k := range strings.Fields("http socks5 ss ssr vmess vless trojan hysteria hysteria2 tuic anytls mieru ssh") {
 		types[k] = true
@@ -95,7 +98,9 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 	for i, p := range proxies {
 		// Canonicalize only fields Cage reads or rewrites. Protocol parameters
 		// and opaque maps such as HTTP headers belong to the bundled core.
-		keyErrors[i] = normalizeImportKeys(p, "name", "type", "server", "udp", "dialer-proxy")
+		// Raw YAML can never self-authorize local upstreams; strip any variant.
+		keyErrors[i] = normalizeImportKeys(p, "name", "type", "server", "udp", "dialer-proxy", "allow-local-upstream")
+		delete(p, "allow-local-upstream")
 		name, _ := p["name"].(string)
 		counts[name]++
 	}
@@ -140,7 +145,7 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 			}
 		case server == "" || len(server) > 253:
 			issue.Reason = "节点服务器缺失或过长"
-		case local.contains(server):
+		case local.contains(server) && !(allowLocal && isAllowedLocalNode(p)):
 			localCount++
 			issue.Reason = ErrLocalProxyNode.Error()
 		default:

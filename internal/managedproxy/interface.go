@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -206,6 +208,8 @@ type runtimeBindings struct {
 		ProxyServerNameserverPolicy map[string][]string `yaml:"proxy-server-nameserver-policy"`
 	} `yaml:"dns"`
 	Proxies []struct {
+		Name        string     `yaml:"name"`
+		Type        string     `yaml:"type"`
 		Server      string     `yaml:"server"`
 		DialerProxy routeField `yaml:"dialer-proxy"`
 		Interface   routeField `yaml:"interface-name"`
@@ -224,15 +228,70 @@ func readRuntimeBindings(path string) (*runtimeBindings, error) {
 	})
 }
 
+type allowedLocalUpstream struct {
+	typ    string
+	server string
+}
+
+func loadAllowedLocalUpstreams(configPath string) map[string]allowedLocalUpstream {
+	storePath := filepath.Join(filepath.Dir(configPath), "sources.json")
+	b, err := os.ReadFile(storePath)
+	if err != nil {
+		return nil
+	}
+	s, err := parseStore(b, false)
+	if err != nil {
+		return nil
+	}
+	allowed := map[string]allowedLocalUpstream{}
+	for _, src := range s.Sources {
+		if !isTrustedLocalUpstreamSource(src) {
+			continue
+		}
+		for _, n := range src.Nodes {
+			if isAllowedLocalNode(n.Config) {
+				typ, _ := n.Config["type"].(string)
+				server, _ := n.Config["server"].(string)
+				entry := allowedLocalUpstream{
+					typ:    typ,
+					server: strings.ToLower(strings.TrimSpace(server)),
+				}
+				allowed[n.ID] = entry
+				allowed["route-"+n.ID] = entry
+			}
+		}
+	}
+	return allowed
+}
+
+func isAllowedLocalRuntimeProxy(allowed map[string]allowedLocalUpstream, name, typ, server string) bool {
+	if len(allowed) == 0 || (typ != "socks5" && typ != "http") {
+		return false
+	}
+	expected, ok := allowed[name]
+	if !ok || typ != expected.typ {
+		return false
+	}
+	return strings.ToLower(strings.TrimSpace(server)) == expected.server && isAllowedLocalAddress(server)
+}
+
 func BoundInterface(path string) (string, error) {
 	config, err := readRuntimeBindings(path)
 	if err != nil {
 		return "", err
 	}
 	local := newLocalServers()
+	var allowedLocal map[string]allowedLocalUpstream
+	allowedLoaded := false
 	for _, proxy := range config.Proxies {
 		if local.contains(proxy.Server) {
-			return "", ErrLocalProxyNode
+			if !allowedLoaded {
+				allowedLocal = loadAllowedLocalUpstreams(path)
+				allowedLoaded = true
+			}
+			if !isAllowedLocalRuntimeProxy(allowedLocal, proxy.Name, proxy.Type, proxy.Server) {
+				return "", ErrLocalProxyNode
+			}
 		}
 	}
 	return config.Interface, nil
@@ -250,10 +309,21 @@ func BindingMatches(path, physical string) bool {
 		return false
 	}
 	local := newLocalServers()
+	var allowedLocal map[string]allowedLocalUpstream
+	allowedLoaded := false
 	directServers := make([]string, 0, len(config.Proxies))
 	for _, proxy := range config.Proxies {
-		if proxy.DialerProxy.invalid || proxy.Interface.invalid || local.contains(proxy.Server) {
+		if proxy.DialerProxy.invalid || proxy.Interface.invalid {
 			return false
+		}
+		if local.contains(proxy.Server) {
+			if !allowedLoaded {
+				allowedLocal = loadAllowedLocalUpstreams(path)
+				allowedLoaded = true
+			}
+			if !isAllowedLocalRuntimeProxy(allowedLocal, proxy.Name, proxy.Type, proxy.Server) {
+				return false
+			}
 		}
 		if strings.TrimSpace(proxy.DialerProxy.value) == "" {
 			directServers = append(directServers, proxy.Server)

@@ -39,18 +39,19 @@ var (
 )
 
 type proxyInput struct {
-	ID           string                  `json:"id"`
-	Name         string                  `json:"name"`
-	URL          string                  `json:"url"`
-	Content      string                  `json:"content"`
-	Interval     int                     `json:"interval_hours"`
-	HostDownload bool                    `json:"host_download"`
-	NodeID       string                  `json:"node_id"`
-	NodeIDs      []string                `json:"node_ids"`
-	Hops         []managedproxy.RouteHop `json:"hops"`
-	Port         int                     `json:"port"`
-	Server       string                  `json:"server"`
-	ServerPort   int                     `json:"server_port"`
+	ID                 string                  `json:"id"`
+	Name               string                  `json:"name"`
+	URL                string                  `json:"url"`
+	Content            string                  `json:"content"`
+	Interval           int                     `json:"interval_hours"`
+	HostDownload       bool                    `json:"host_download"`
+	AllowLocalUpstream bool                    `json:"allow_local_upstream"`
+	NodeID             string                  `json:"node_id"`
+	NodeIDs            []string                `json:"node_ids"`
+	Hops               []managedproxy.RouteHop `json:"hops"`
+	Port               int                     `json:"port"`
+	Server             string                  `json:"server"`
+	ServerPort         int                     `json:"server_port"`
 	// Action may repeat the operation named by the request path, which
 	// scripted callers tend to send (#763); a different value is rejected.
 	Action string `json:"action"`
@@ -223,6 +224,9 @@ var proxyCoreActions = map[string]bool{"import": true, "import-local": true, "re
 func checkProxyInput(action string, in proxyInput) error {
 	if in.ConfirmRefresh != "" && (action != "refresh" || in.Content != "" || in.URL != "" || in.HostDownload) {
 		return errors.New("确认更新时仅需提供来源 id 和首次更新的作业 confirm_refresh")
+	}
+	if in.AllowLocalUpstream && (action != "import" || in.URL != "" || in.HostDownload || in.Interval != 0) {
+		return errors.New("仅手动填写的单个本地节点可开启本机代理放行，订阅链接或刷新操作不支持")
 	}
 	switch action {
 	case "import":
@@ -475,6 +479,9 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		if !found {
 			return errors.New("节点不存在")
 		}
+		if reason := p.BlockedNodes()[in.NodeID]; reason != "" {
+			return managedproxy.ErrLocalProxyNode
+		}
 		candidate := p
 		if candidate.Selected == "" {
 			candidate = p.ForNodeValidation(in.NodeID)
@@ -497,6 +504,10 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				return errors.New("订阅需要完整的 HTTPS 网址")
 			}
 			p.Sources[index].URL = in.URL
+			p.Sources[index].AllowLocalUpstream = false
+		}
+		if in.Interval != 0 {
+			p.Sources[index].AllowLocalUpstream = false
 		}
 		return p.Save(s.profile)
 	} else {
@@ -560,7 +571,12 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			// the network closes below only after the new nodes validate.
 			importSource = p.ImportDroppingRoute
 		}
-		if prunedRelayNodes, err = importSource(in.Name, in.URL, data, in.ID, in.Interval, usage); err != nil {
+		if action == "import" && in.AllowLocalUpstream && in.URL == "" {
+			err = p.ImportLocalUpstream(in.Name, data, in.ID)
+		} else {
+			prunedRelayNodes, err = importSource(in.Name, in.URL, data, in.ID, in.Interval, usage)
+		}
+		if err != nil {
 			var removed *managedproxy.RouteRemovedError
 			if action == "refresh" && resumeVersion != nil && errors.As(err, &removed) {
 				src := p.Sources[index]

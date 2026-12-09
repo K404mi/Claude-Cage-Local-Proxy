@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -38,6 +38,7 @@ test("separate paired device profiles run independent concurrent phone browser s
   const phone = new PhoneBrowser({
     binary: "/fake/chromium",
     directory,
+    language: "ja-JP",
     pipeFactory: (_binary, args) => {
       const userDataArg = args.find(arg => arg.startsWith("--user-data-dir=")) || "";
       let currentURL = "about:blank";
@@ -45,6 +46,7 @@ test("separate paired device profiles run independent concurrent phone browser s
       const closed = new Promise(resolve => { closedResolve = resolve; });
       const pipe = {
         userDataArg,
+        args,
         closed,
         async send(method, params = {}) {
           switch (method) {
@@ -98,6 +100,11 @@ test("separate paired device profiles run independent concurrent phone browser s
   assert.deepEqual(await phone.run("open", { id: id2, profile: profile2, url: "https://example.org/two", width: 820, height: 1180 }), { id: id2 });
   assert.equal(launched.length, 2);
   assert.notEqual(launched[0].userDataArg, launched[1].userDataArg);
+  // Websites are offered the regional tag and its base language, from the
+  // profile alone (Issue #1559).
+  assert.equal(launched[0].args.some(arg => arg.startsWith("--accept-lang")), false);
+  const saved = JSON.parse(await readFile(join(launched[0].userDataArg.slice("--user-data-dir=".length), "Default", "Preferences"), "utf8"));
+  assert.equal(saved.intl.accept_languages, "ja-JP,ja");
 
   const [frame1, frame2] = await Promise.all([
     phone.run("frame", { id: id1 }),

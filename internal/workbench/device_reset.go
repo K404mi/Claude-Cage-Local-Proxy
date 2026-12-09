@@ -235,30 +235,51 @@ func (s *Server) deviceResetLimaHome() string {
 	return filepath.Join(s.profile, "state", "lima")
 }
 
-func (s *Server) limaBackend() (*vm.Lima, error) {
-	return vm.NewLima(s.deviceResetLimaHome(), filepath.Join(s.profile, "state"))
+// withEnvironmentLima runs fn with the Lima home and state directory that
+// cmd/cage uses for this profile. With moved storage (the packaged Windows
+// default CageData included) state is a directory junction: a plain
+// profile/state/lima home makes Lima resolve it, and the VM looks missing.
+func (s *Server) withEnvironmentLima(fn func(*vm.Lima) error) error {
+	location, err := cage.GetStorageLocation(s.profile)
+	if err != nil {
+		return err
+	}
+	home, err := cage.ProfileLimaHome(s.profile, location.Custom)
+	if err != nil {
+		return err
+	}
+	state := filepath.Join(s.profile, "state")
+	if location.Custom {
+		state = filepath.Dir(home)
+	}
+	return vm.WithLimaAt(home, state, location.Custom, fn)
 }
 
 func (s *Server) hookCurrentLima(ctx context.Context, name string) (vm.IdentityInfo, error) {
 	if s.deviceReset.currentLima != nil {
 		return s.deviceReset.currentLima(ctx, name)
 	}
-	b, err := s.limaBackend()
-	if err != nil {
-		return vm.IdentityInfo{}, err
-	}
-	return b.CurrentIdentity(ctx, name)
+	var info vm.IdentityInfo
+	err := s.withEnvironmentLima(func(l *vm.Lima) error {
+		var readErr error
+		info, readErr = l.CurrentIdentity(ctx, name)
+		return readErr
+	})
+	return info, err
 }
 
 func (s *Server) hookRotateLima(ctx context.Context, name string, next *guestidentity.Identity) (*guestidentity.Identity, bool, error) {
 	if s.deviceReset.rotateLima != nil {
 		return s.deviceReset.rotateLima(ctx, name, next)
 	}
-	b, err := s.limaBackend()
-	if err != nil {
-		return nil, false, err
-	}
-	return b.RotateIdentity(ctx, name, next)
+	var previous *guestidentity.Identity
+	var vzReset bool
+	err := s.withEnvironmentLima(func(l *vm.Lima) error {
+		var rotateErr error
+		previous, vzReset, rotateErr = l.RotateIdentity(ctx, name, next)
+		return rotateErr
+	})
+	return previous, vzReset, err
 }
 
 func (s *Server) hookStopEnv() error {
@@ -367,9 +388,9 @@ func (s *Server) detectRuntimeAndIdentity(ctx context.Context) (runtimeKind stri
 	info, infoErr := s.hookCurrentLima(ctx, instName)
 	if infoErr != nil {
 		if runtime.GOOS == "darwin" {
-			return "vz", nil, nil
+			return "vz", nil, infoErr
 		}
-		return "qemu", nil, nil
+		return "qemu", nil, infoErr
 	}
 	kind := info.VMType
 	if kind == "" {
@@ -395,10 +416,16 @@ func (s *Server) loadLastDeviceResetResult() *deviceResetResult {
 }
 
 func (s *Server) saveLastDeviceResetResult(result *deviceResetResult) error {
-	if err := host.EnsurePrivateDir(filepath.Dir(s.deviceResetLastResultPath())); err != nil {
+	// With moved storage profile/state is a directory junction, which the
+	// private writer refuses: write through its real directory.
+	dir, err := cage.StoragePhysicalPath(filepath.Dir(s.deviceResetLastResultPath()))
+	if err != nil {
 		return err
 	}
-	return writePrivate(s.deviceResetLastResultPath(), result)
+	if err := host.EnsurePrivateDir(dir); err != nil {
+		return err
+	}
+	return writePrivate(filepath.Join(dir, filepath.Base(s.deviceResetLastResultPath())), result)
 }
 
 func (s *Server) listDeviceResetArchives() []deviceResetArchive {
@@ -631,7 +658,12 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 	if err != nil {
 		return err
 	}
-	runtimeKind, oldIdentity, _ := s.detectRuntimeAndIdentity(ctx)
+	runtimeKind, oldIdentity, err := s.detectRuntimeAndIdentity(ctx)
+	if err != nil && runtimeKind != "container" {
+		// Nothing has changed yet. Going on would archive the guest's data
+		// and then fail to write the new hardware identity.
+		return fmt.Errorf("无法读取当前环境的硬件身份，未做任何改动：%w", err)
+	}
 
 	var beforeHostname, beforeMidPrefix string
 	if data, inspectErr := s.runGuestDeviceReset(ctx, map[string]any{"action": "inspect"}); inspectErr == nil {

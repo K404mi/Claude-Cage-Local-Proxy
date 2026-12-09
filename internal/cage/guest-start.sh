@@ -123,8 +123,11 @@ if p.exists() and not isinstance(loaded, dict) and p.stat().st_size > 0:
     os.replace(p, backup)
 if not isinstance(d.get("intl"), dict):
     d["intl"] = {}
-d["intl"]["accept_languages"] = os.environ["BROWSER_LANG"]
-d["intl"]["selected_languages"] = os.environ["BROWSER_LANG"]
+# A stock Chromium lists the base language after a regional tag (en-US, en).
+language = os.environ["BROWSER_LANG"]
+languages = ",".join(dict.fromkeys([language, language.split("-")[0]]))
+d["intl"]["accept_languages"] = languages
+d["intl"]["selected_languages"] = languages
 if not isinstance(d.get("translate"), dict):
     d["translate"] = {}
 d["translate"]["enabled"] = False

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 // Each process owns one ephemeral thread. No thread ID, cwd, executable or
@@ -135,7 +136,7 @@ func startCodexConversationMode(ctx context.Context, bin, project string, comput
 	args = append(args, codexAppServerArgs(dir, computerUse)...)
 	cmd := exec.CommandContext(life, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = codexEnv(os.Environ())
+	cmd.Env = codexEnv(vm.Environ())
 	cmd.WaitDelay = 2 * time.Second
 	w, err := cmd.StdinPipe()
 	var r io.ReadCloser

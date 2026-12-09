@@ -2,6 +2,7 @@ import React, { useRef, useState, useEffect, useCallback, forwardRef, useImperat
 import {
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Monitor,
   Columns2,
   Pencil,
@@ -23,7 +24,7 @@ import { desktopInputChannel } from "./desktop-input-channel.mjs";
 import { installRemoteInput } from "./remote-input";
 import { guestKeys } from "./guest-keys.mjs";
 import { followDisplaySize } from "./remote-display.mjs";
-import { isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
+import { clientStorageKey, isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
 import { translate, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import {
@@ -31,14 +32,21 @@ import {
   desktopClipboardState,
   desktopMergeNoticeTarget,
   desktopTitle as title,
+  desktopToolbarStorageKey,
   flatDesktopTooltip,
   hasDefaultDesktop,
   isMultiDesktopMode,
+  readDesktopToolbarCollapsed,
   reconcileAccountDesktopPanes,
+  saveDesktopToolbarCollapsed,
   soleDesktopInstance,
 } from "./account-desktop-state.mjs";
 
 const entry = (id) => "/desktop-instances/" + id;
+const toolbarKey = (id) => desktopToolbarStorageKey(id, clientStorageKey);
+// Focus that lands on a toolbar toggle stays there instead of jumping back
+// into the remote display, like focus in the workbench chrome.
+const keepsFocus = ".chrome, .desktop-toolbar-toggle";
 
 function DesktopAccountLabel({ account }) {
   return <>
@@ -250,6 +258,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         setPending(account.id);
         try {
           await api(entry(account.id), undefined, "DELETE");
+          saveDesktopToolbarCollapsed(toolbarKey(account.id), false);
           if (account.id === "default") {
             const viewingDefault = Boolean(visibleRef.current) && panesRef.current.length === 0;
             onDefaultRemovedRef.current?.();
@@ -583,6 +592,7 @@ export function DesktopPane({
   heading,
   headerActions,
   showHeader = true,
+  toolbarCollapsible = false,
   inputLabel = "Claude Desktop 输入",
   closeLabel = "关闭实例",
   ready = true,
@@ -622,13 +632,31 @@ export function DesktopPane({
   const [attempt, retry] = useState(0);
   const failures = useRef(0);
   const sizingRef = useRef(null);
+  const canCollapse = Boolean(showHeader && toolbarCollapsible);
+  const [toolbarCollapsed, setToolbarCollapsed] = useState(() => readDesktopToolbarCollapsed(toolbarKey(account.id)));
+  const collapsed = canCollapse && toolbarCollapsed;
+  const collapseButton = useRef(null);
+  const restoreButton = useRef(null);
+  const toggleFocus = useRef(false);
+  const setCollapsed = (next) => {
+    // Move focus to the opposite toggle only when it was on the one pressed,
+    // so a pointer click does not pull focus out of the remote display.
+    toggleFocus.current = Boolean(document.activeElement?.closest(".desktop-toolbar-toggle"));
+    setToolbarCollapsed(next);
+    saveDesktopToolbarCollapsed(toolbarKey(account.id), next);
+  };
+  useEffect(() => {
+    if (!toggleFocus.current) return;
+    toggleFocus.current = false;
+    (collapsed ? restoreButton : collapseButton).current?.focus();
+  }, [collapsed]);
   useEffect(() => {
     if (!focused) input.current?.deactivate();
   }, [focused]);
   useEffect(() => {
     if (focused && screenVisible && connected) {
       const timer = setTimeout(() => {
-        if (!document.activeElement?.closest(".chrome")) rfb.current?.focus();
+        if (!document.activeElement?.closest(keepsFocus)) rfb.current?.focus();
       }, 80);
       return () => clearTimeout(timer);
     }
@@ -796,7 +824,7 @@ export function DesktopPane({
               onFallback: (...args) => current.current.onFallback?.(...args),
             },
           );
-          if (valid() && !document.activeElement?.closest(".chrome")) {
+          if (valid() && !document.activeElement?.closest(keepsFocus)) {
             client.focus();
           }
         });
@@ -830,15 +858,15 @@ export function DesktopPane({
   }, [account.id, account.generation, screenVisible, attempt, instancePath, claudeDesktop]);
   return (
     <section
-      className="account-desktop-pane"
+      className={`account-desktop-pane ${collapsed ? "desktop-toolbar-collapsed" : ""}`.trim()}
       id={"desktop-pane-" + account.id}
       aria-label={title(account)}
       data-focused={focused}
       onPointerDownCapture={onFocus}
       onFocusCapture={onFocus}
     >
-      {showHeader && (
-        <header className={headerActions ? "account-browser-header" : undefined}>
+      {showHeader && !collapsed && (
+        <header className={[headerActions && "account-browser-header", canCollapse && "desktop-toolbar-collapsible"].filter(Boolean).join(" ") || undefined}>
           <strong className="account-desktop-title" title={title(account)}>
             {heading ?? <DesktopAccountLabel account={account} />}
           </strong>
@@ -846,9 +874,39 @@ export function DesktopPane({
           <button disabled={busy} onClick={close}>
             {tr(closeLabel)}
           </button>
+          {canCollapse && (
+            <button
+              type="button"
+              ref={collapseButton}
+              className="icon-button desktop-toolbar-toggle"
+              aria-label={tr("收起 {0} 的工具栏", title(account))}
+              title={tr("收起 {0} 的工具栏", title(account))}
+              aria-expanded="true"
+              onClick={() => setCollapsed(true)}
+            >
+              <ChevronUp size={16} aria-hidden="true" />
+            </button>
+          )}
         </header>
       )}
+      {/* The screen keeps its place among the children so collapsing never
+          remounts it: the remote session stays connected. */}
       <div className="account-desktop-screen" ref={box} />
+      {collapsed && (
+        <div className="desktop-toolbar-rail">
+          <button
+            type="button"
+            ref={restoreButton}
+            className="icon-button desktop-toolbar-toggle"
+            aria-label={tr("展开 {0} 的工具栏", title(account))}
+            title={tr("展开 {0} 的工具栏", title(account))}
+            aria-expanded="false"
+            onClick={() => setCollapsed(false)}
+          >
+            <ChevronDown size={16} aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {sizeError && !message && (
         <div className="account-desktop-message" role="alert">
           {tr("画面尺寸未能同步，显示比例可能不准确。")}{" "}
@@ -986,6 +1044,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
                 onClick={() => model.act(a, "start")}>{tr("打开 Desktop")}</button>}
               {enrollmentID && enrollmentAccountID === a.account_id && <button disabled={run} onClick={() => cancelLogin().catch(error => onStatus(error.message))}>{tr("取消授权")}</button>}
             </span> || undefined}
+            toolbarCollapsible={a.number > 0}
             claudeDesktop={!a.browser_only}
             ready={ready && !(desktopUpdating && !a.browser_only)}
             visible={visible}

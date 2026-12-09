@@ -3711,5 +3711,7 @@
   "设备已改名": "Appareil renommé",
   "这台设备在 Tailscale 中的名称已从 {0} 改为 {1}。如果你在 Tailscale 管理后台手动改过名称，以管理后台为准。": "Le nom de cet appareil dans Tailscale est passé de {0} à {1}. Si vous l'avez modifié manuellement dans la console d'administration Tailscale, le nom défini dans la console prévaut.",
   "新名称": "nouveau nom",
-  "知道了": "Compris"
+  "知道了": "Compris",
+  "收起 {0} 的工具栏": "Réduire la barre d’outils de {0}",
+  "展开 {0} 的工具栏": "Développer la barre d’outils de {0}"
 }

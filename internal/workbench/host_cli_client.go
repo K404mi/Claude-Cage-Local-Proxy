@@ -19,6 +19,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/cagecmd"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 	"github.com/gorilla/websocket"
 	"golang.org/x/term"
 )
@@ -139,7 +140,7 @@ func launchHostCLIDesktop(config string, windowOnly bool) error {
 	}
 	return startDetached(windowVisible, func() *exec.Cmd {
 		cmd := exec.Command(command, args...)
-		cmd.Env = append(os.Environ(), launchEnv...)
+		cmd.Env = append(vm.Environ(), launchEnv...)
 		return cmd
 	})
 }

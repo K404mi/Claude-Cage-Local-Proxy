@@ -16,6 +16,7 @@ import (
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 //go:embed guest_hostname.py
@@ -280,10 +281,9 @@ func (s *Server) startHostnameEnvironment() error {
 }
 
 func (s *Server) writeHostnameMetadata(ctx context.Context, instance string, profile *guestprofile.Profile, identityHostname, profileHostname string) error {
-	backend, err := s.limaBackend()
-	if err == nil {
-		err = backend.SetGuestHostname(ctx, instance, identityHostname)
-	}
+	err := s.withEnvironmentLima(func(l *vm.Lima) error {
+		return l.SetGuestHostname(ctx, instance, identityHostname)
+	})
 	if err != nil {
 		return fmt.Errorf("写入 Lima 启动元数据失败: %w", err)
 	}

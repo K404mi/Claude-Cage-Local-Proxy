@@ -122,7 +122,10 @@ func TestBrowserLanguagePreferencesReplaceStaleSelection(t *testing.T) {
 	if err := os.WriteFile(prefs, []byte(`{"intl":{"accept_languages":"en-US","selected_languages":"en-US"},"unrelated":{"keep":true}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, language := range []string{"zh-TW", "fr-FR", "en-US"} {
+	// claude.ai refused sign-in from a browser that offered a regional tag
+	// without its base language (Issue #1559).
+	for _, languages := range []string{"zh-TW,zh", "fr-FR,fr", "en-US,en", "ja"} {
+		language, _, _ := strings.Cut(languages, ",")
 		cmd := exec.Command("python3", "-c", script)
 		cmd.Env = append(os.Environ(), "FIXTURE="+dir, "BROWSER_LANG="+language)
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -139,7 +142,7 @@ func TestBrowserLanguagePreferencesReplaceStaleSelection(t *testing.T) {
 		if err := json.Unmarshal(data, &settings); err != nil {
 			t.Fatal(err)
 		}
-		if settings.Intl["accept_languages"] != language || settings.Intl["selected_languages"] != language || !settings.Unrelated["keep"] {
+		if settings.Intl["accept_languages"] != languages || settings.Intl["selected_languages"] != languages || !settings.Unrelated["keep"] {
 			t.Fatalf("preference update lost language or unrelated settings: %s", data)
 		}
 	}

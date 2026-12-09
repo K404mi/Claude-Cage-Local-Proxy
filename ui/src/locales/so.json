@@ -3711,5 +3711,7 @@
   "设备已改名": "Magaca qalabka waa la beddelay",
   "这台设备在 Tailscale 中的名称已从 {0} 改为 {1}。如果你在 Tailscale 管理后台手动改过名称，以管理后台为准。": "Magaca qalabkan ee Tailscale waxaa laga beddelay {0} loona beddelay {1}. Haddii aad gacanta kaga beddeshay xaruunta maamulka Tailscale, magaca halkaas ku yaalla ayaa shaqaynaya.",
   "新名称": "magac cusub",
-  "知道了": "Waan fahmay"
+  "知道了": "Waan fahmay",
+  "收起 {0} 的工具栏": "Laab bar-ka qalabka ee {0}",
+  "展开 {0} 的工具栏": "Balaadhi bar-ka qalabka ee {0}"
 }

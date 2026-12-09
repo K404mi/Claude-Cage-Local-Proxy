@@ -149,7 +149,9 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 			localCount++
 			issue.Reason = ErrLocalProxyNode.Error()
 		default:
-			if err := normalizeWebSocket(p); err != nil {
+			if err := normalizeProxyUserID(p); err != nil {
+				issue.Reason = err.Error()
+			} else if err := normalizeWebSocket(p); err != nil {
 				issue.Reason = err.Error()
 			} else if typ == "ssh" && sshPrivateKeyPath(p) {
 				issue.Reason = "SSH 节点的 private-key 必须直接填写私钥内容，不能引用本机文件"
@@ -438,6 +440,45 @@ func subscriptionNoticeLabel(name, server string, config map[string]any) string 
 		}
 	}
 	return ""
+}
+
+// normalizeProxyUserID copies a VLESS or VMess user id stored as uid into
+// uuid. Mihomo ignores the unknown uid field, so a missing uuid still passes
+// a config test and fails only when the core dials. A uuid field that is
+// already present, including another spelling of that key, is left as written.
+func normalizeProxyUserID(p map[string]any) error {
+	typ, _ := p["type"].(string)
+	if typ != "vless" && typ != "vmess" {
+		return nil
+	}
+	if len(importKeys(p, "uuid")) > 0 {
+		return nil
+	}
+	keys := importKeys(p, "uid")
+	if len(keys) == 0 {
+		return nil
+	}
+	if len(keys) > 1 {
+		return fmt.Errorf("节点字段 %s 存在重复写法，请仅保留一种", "uid")
+	}
+	raw, ok := p[keys[0]].(string)
+	value := strings.TrimSpace(raw)
+	if !ok || value == "" {
+		return nil
+	}
+	p["uuid"] = value
+	delete(p, keys[0])
+	return nil
+}
+
+func importKeys(p map[string]any, canonical string) []string {
+	keys := make([]string, 0, 1)
+	for key := range p {
+		if optionKey(key) == canonical {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 func normalizeImportKeys(p map[string]any, keys ...string) error {

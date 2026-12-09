@@ -282,12 +282,14 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--disable-blink-features=AutomationControlled",
 		"--lang=ja-JP",
-		"--accept-lang=ja-JP",
 		"--user-data-dir=" + filepath.Join(runtimeDir, "login-"),
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("sign-in args missing %q: %v", want, args)
 		}
+	}
+	if strings.Contains(joined, "--accept-lang") {
+		t.Fatalf("sign-in args override the language list from the profile: %v", args)
 	}
 	if strings.Contains(joined, "--incognito") {
 		t.Fatalf("sign-in args must not enable --incognito: %v", args)
@@ -299,7 +301,7 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 		t.Fatalf("TZ not preserved: %q", tz)
 	}
 	intl, _ := prefs["intl"].(map[string]any)
-	if intl["accept_languages"] != "ja-JP" || intl["selected_languages"] != "ja-JP" {
+	if intl["accept_languages"] != "ja-JP,ja" || intl["selected_languages"] != "ja-JP,ja" {
 		t.Fatalf("unexpected Preferences intl: %+v", prefs)
 	}
 	// Temp profile must be cleaned up after sign-in browser exits.
@@ -317,7 +319,6 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--disable-blink-features=AutomationControlled",
 		"--lang=ja-JP",
-		"--accept-lang=ja-JP",
 	} {
 		if !strings.Contains(regJoined, want) {
 			t.Fatalf("regular args missing %q: %v", want, regArgs)

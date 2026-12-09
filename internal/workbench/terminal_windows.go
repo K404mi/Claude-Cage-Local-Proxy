@@ -11,6 +11,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 	"golang.org/x/sys/windows"
 )
 
@@ -105,7 +106,7 @@ func startWindowsTerminal(cmd *exec.Cmd, cols, rows uint16, open func(size windo
 	}
 	env := cmd.Env
 	if env == nil {
-		env = os.Environ()
+		env = vm.Environ()
 	}
 	for _, entry := range env {
 		if strings.ContainsRune(entry, 0) {

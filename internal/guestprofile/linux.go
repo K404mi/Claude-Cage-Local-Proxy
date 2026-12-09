@@ -84,7 +84,19 @@ if ! printf '%s' "$cage_vnc_help" | grep -qi rendernode; then
   exit 1
 fi
 test -c /dev/dri/renderD128 || { echo 'VirGL render node is unavailable in this guest.' >&2; exit 1; }
-sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get install -y --no-install-recommends libgl1-mesa-dri libegl1 mesa-vulkan-drivers
+cage_virgl_arch=$(dpkg --print-architecture)
+for cage_virgl_pkg in libgl1-mesa-dri libegl1 mesa-vulkan-drivers; do
+  # 读完查询输出，避免 grep 提前关闭管道时 pipefail 把 SIGPIPE 当成缺包。
+  if ! dpkg-query -W -f='${Architecture}:${Status}\n' "$cage_virgl_pkg" 2>/dev/null |
+    grep -Fx -e "${cage_virgl_arch}:install ok installed" -e 'all:install ok installed' >/dev/null; then
+    sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get \
+      -o 'APT::Update::Pre-Invoke::=find /var/lib/apt/lists -maxdepth 1 -type f -name "*_Packages*" -empty -delete' \
+      -o APT::Update::Error-Mode=any update </dev/null
+    sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get install -y --no-install-recommends libgl1-mesa-dri libegl1 mesa-vulkan-drivers </dev/null
+    break
+  fi
+done
+unset cage_virgl_arch cage_virgl_pkg
 cage_render_group=$(stat -c %G /dev/dri/renderD128)
 getent group "$cage_render_group" >/dev/null
 sudo usermod -a -G "$cage_render_group" ` + p.Username + `

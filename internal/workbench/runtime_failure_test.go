@@ -110,11 +110,9 @@ func TestRunCageAfterLimaInitialization(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("LIMA_HOME", home)
 		t.Setenv(wantHome, home)
-		if _, err := s.limaBackend(); err != nil {
-			t.Fatal(err)
-		}
-		if got := os.Getenv("LIMA_HOME"); got != s.deviceResetLimaHome() {
-			t.Fatalf("workbench LIMA_HOME = %q, want %q", got, s.deviceResetLimaHome())
+		_, _ = s.hookCurrentLima(context.Background(), "default")
+		if got := os.Getenv("LIMA_HOME"); got != home {
+			t.Fatalf("reading the identity left LIMA_HOME = %q, want the user's %q", got, home)
 		}
 		t.Setenv(role, "child")
 		if _, err := s.submitJob("stop", func() error { return s.runCage(testArg) }); err != nil {

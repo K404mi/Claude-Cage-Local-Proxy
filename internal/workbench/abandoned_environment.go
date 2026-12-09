@@ -52,7 +52,12 @@ func (s *Server) abandonedVMRunning(ctx context.Context, name string) (bool, err
 	if s.abandonedVMState != nil {
 		return s.abandonedVMState(ctx, name)
 	}
-	inst, err := vm.InstanceIn(ctx, s.deviceResetLimaHome(), name)
+	var inst *vm.Instance
+	err := s.withEnvironmentLima(func(l *vm.Lima) error {
+		var getErr error
+		inst, getErr = l.Get(ctx, name)
+		return getErr
+	})
 	if errors.Is(err, vm.ErrNotFound) {
 		return false, nil
 	}

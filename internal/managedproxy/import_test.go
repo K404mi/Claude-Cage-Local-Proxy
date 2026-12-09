@@ -343,6 +343,77 @@ func TestImportExplainsMASQUENodes(t *testing.T) {
 	}
 }
 
+// #1599: some clients write the VLESS/VMess user id as uid. Mihomo ignores
+// that field, so copy it only when uuid is absent.
+func TestImportVLESSVMessUIDAsUUID(t *testing.T) {
+	data := []byte(`proxies:
+  - {name: vless-uid, type: vless, server: a.example, port: 443, uid: fixture-user-id}
+  - {name: vmess-uid, type: vmess, server: b.example, port: 443, UID: fixture-vmess-id, alterId: 0, cipher: auto}
+  - {name: vless-keep, type: vless, server: c.example, port: 443, uuid: fixture-existing-id, uid: fixture-other-id}
+  - {name: vmess-keep, type: vmess, server: d.example, port: 443, UUID: fixture-existing-vmess, uid: fixture-other-id, alterId: 0, cipher: auto}
+  - {name: vless-empty-uuid, type: vless, server: e.example, port: 443, uuid: "", uid: fixture-other-id}
+  - {name: vless-blank-uid, type: vless, server: f.example, port: 443, uid: "   "}
+  - {name: vless-empty-uid, type: vless, server: g.example, port: 443, uid: ""}
+  - {name: vless-number, type: vless, server: h.example, port: 443, uid: 1}
+  - {name: vless-trim, type: vless, server: i.example, port: 443, uid: "  fixture-trimmed-id  "}
+  - {name: trojan-uid, type: trojan, server: j.example, port: 443, password: fixture-password, uid: fixture-user-id}
+  - {name: vless-dup, type: vless, server: k.example, port: 443, uid: fixture-user-id, UID: fixture-other-id}
+`)
+	nodes, skipped, err := parseNodes(data, "uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]Node{}
+	for _, n := range nodes {
+		byName[n.Name] = n
+	}
+	if len(nodes) != 10 || len(skipped) != 1 {
+		t.Fatalf("imported %d, skipped %d", len(nodes), len(skipped))
+	}
+	check := func(name, key string, want any) {
+		t.Helper()
+		n, ok := byName[name]
+		if !ok {
+			t.Fatalf("missing node %s", name)
+		}
+		if n.Config[key] != want {
+			t.Fatalf("%s field %s differs", name, key)
+		}
+	}
+	check("vless-uid", "uuid", "fixture-user-id")
+	check("vless-uid", "uid", nil)
+	check("vmess-uid", "uuid", "fixture-vmess-id")
+	check("vmess-uid", "UID", nil)
+	check("vless-keep", "uuid", "fixture-existing-id")
+	check("vless-keep", "uid", "fixture-other-id")
+	check("vmess-keep", "UUID", "fixture-existing-vmess")
+	check("vmess-keep", "uuid", nil)
+	check("vmess-keep", "uid", "fixture-other-id")
+	check("vless-empty-uuid", "uuid", "")
+	check("vless-empty-uuid", "uid", "fixture-other-id")
+	check("vless-blank-uid", "uuid", nil)
+	check("vless-blank-uid", "uid", "   ")
+	check("vless-empty-uid", "uuid", nil)
+	check("vless-number", "uuid", nil)
+	check("vless-trim", "uuid", "fixture-trimmed-id")
+	check("vless-trim", "uid", nil)
+	check("trojan-uid", "uuid", nil)
+	check("trojan-uid", "uid", "fixture-user-id")
+	if _, ok := byName["vless-dup"]; ok || skipped[0].Name != "vless-dup" || skipped[0].Reason != "节点字段 uid 存在重复写法，请仅保留一种" {
+		t.Fatalf("duplicate uid was not rejected")
+	}
+	report, _ := json.Marshal(skipped)
+	for _, secret := range []string{"fixture-user-id", "fixture-other-id", "fixture-password"} {
+		if strings.Contains(string(report), secret) {
+			t.Fatal("import diagnosis leaked a field value")
+		}
+	}
+	jsonNodes, err := Parse([]byte(`{"proxies":[{"name":"vless-json","type":"vless","server":"a.example","port":443,"uid":"fixture-user-id"}]}`), "json")
+	if err != nil || len(jsonNodes) != 1 || jsonNodes[0].Config["uuid"] != "fixture-user-id" || jsonNodes[0].Config["uid"] != nil {
+		t.Fatal("json uid was not normalized")
+	}
+}
+
 func TestRealityNodesDefaultToChromeFingerprint(t *testing.T) {
 	nodes, err := Parse([]byte(`proxies:
   - {name: bare, type: vless, server: r.example, port: 443, uuid: 0b1e2a3c-0000-4000-8000-000000000003, tls: true, reality-opts: {public-key: PUBKEY}}

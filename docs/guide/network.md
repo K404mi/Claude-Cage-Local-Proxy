@@ -12,7 +12,7 @@ keywords: Clash Mihomo YAML VLESS REALITY ML-KEM SOCKS5 SSH 私钥 住宅 IP DNS
 
 ## 从本机代理软件导入
 
-首次安装的代理页，以及本机“设置 → 网络与代理”，会自动查找当前用户配置目录里的 Clash Verge Rev、Clash Neo、Clash Party（原 Mihomo Party）、Clash Nyanpasu、Clash Verge、Clash/ClashX、Mihomo、FlClash、SS/SSR 配置，Windows 上的 Clash Mi（`%APPDATA%\clashmi\clashmi`），以及 macOS 上的 ClashX Meta（`~/.config/clash.meta`）与 Surge 配置。找到后会显示软件名称、配置名称和可导入节点数。点击“导入此配置”，再在下方选出口、点击“应用代理”。无需启动原软件，也无需填写它的本地端口。
+首次安装的代理页，以及本机“设置 → 网络与代理”，会自动查找当前用户配置目录里的 Clash Verge Rev、Clash Neo、Clash Party（原 Mihomo Party）、Clash Nyanpasu、Clash Verge、Clash/ClashX、Mihomo、FlClash、SS/SSR 配置，Windows 上的 Clash Mi（`%APPDATA%\clashmi\clashmi`），以及 macOS 上的 ClashX Meta（`~/.config/clash.meta`）、飞鸟加速（`~/Library/Application Support/com.fnjs.clash/clash/config.yaml`）与 Surge 配置。找到后会显示软件名称、配置名称和可导入节点数。点击“导入此配置”，再在下方选出口、点击“应用代理”。无需启动原软件，也无需填写它的本地端口。
 
 Clash/ClashX 的自动查找只覆盖传统配置目录（`~/.config/clash`）。macOS 上从 App Store 安装的 Clash（应用标识 `com.hako.network`，在访达中同样显示为 Clash）不在查找范围内：请在它的“配置库”中打开要使用的配置，用“导出…”保存为 YAML，再在 Cage 中通过“添加来源 → 节点配置”选择这个文件。若导出的文件只引用远程 provider、不含具体节点，请改用包含节点的配置，例如服务商提供的订阅。导出方法见 [Clash Mac 使用指南](https://clash.md/zh/guide/macos#%E7%AE%A1%E7%90%86-profile)。
 
@@ -61,7 +61,7 @@ Clash/Mihomo 节点通过 `dialer-proxy` 指定中转。分组只有一个本来
 
 如果分组通过 `include-all`、`use` 或过滤规则决定成员，或多成员分组需要手动选择，出口会提示“请在代理链中为此节点配置中转”。在代理链中先添加中转节点，再把该出口设为最后一跳并应用。单独引用 `DIRECT`、缺失节点或循环的单成员分组仍会列在跳过原因中。
 
-普通节点参数保留并交给 Cage 随附的 Mihomo 核心校验。例如，从 FlClash 复制的 VLESS 节点可以保留 `xudp: true`，无需手动改成其他字段。内核可能忽略未知字段；配置校验通过后，仍需应用节点并检查实际出口。环境公网 UDP 的阻断规则不受这些协议选项影响。
+普通节点参数保留并交给 Cage 随附的 Mihomo 核心校验。例如，从 FlClash 复制的 VLESS 节点可以保留 `xudp: true`，无需手动改成其他字段。内核可能忽略未知字段；配置校验通过后，仍需应用节点并检查实际出口。部分客户端把 VLESS 或 VMess 的用户 ID 写在 `uid` 而不是 `uuid`。导入时如果节点没有 `uuid`，且 `uid` 是非空字符串，Cage 会把它写入 `uuid` 再交给核心；节点已经带有 `uuid` 时不会改写。环境公网 UDP 的阻断规则不受这些协议选项影响。
 
 分享链接与 YAML 的边界不同：分享链接需要由 Cage 转换为核心参数，只转换上表列出的传输方式，`xhttp`、`kcp`、`quic` 等链接会列在跳过原因中；Clash/Mihomo YAML 节点的传输参数原样交给随附核心。无论从哪种格式导入，未设置 `client-fingerprint` 的 REALITY 节点都会使用 `chrome` 指纹，与 Shadowrocket、Surge 等客户端的默认行为一致；已设置的指纹保持不变。随附 Mihomo 支持 VLESS 的 `network: xhttp`，因此 YAML 中的 XHTTP 节点可以导入，例如 `xhttp-opts: {mode: stream-one, path: /路径}`；核心不接受的参数组合（例如当前版本中 `stream-one` 再加 `download-settings`）会在“导入并验证”时整体校验失败，原配置保持不变。
 

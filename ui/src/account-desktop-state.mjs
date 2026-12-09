@@ -118,6 +118,28 @@ export function claudeDesktopUpdateEventAction({ job, dialogOpen, prompting }) {
   return "prompt";
 }
 
+// #1529: a numbered Desktop pane's account toolbar can be collapsed to give
+// the remote display its height. The choice is a per-instance viewer
+// preference: expanded unless this client stored "collapsed" for the id.
+const desktopToolbarPrefix = "cage.desktop-toolbar-collapsed:";
+export const desktopToolbarStorageKey = (id, scope = (key) => key) => scope(desktopToolbarPrefix + id);
+
+export function readDesktopToolbarCollapsed(key, storage) {
+  try {
+    return (storage ?? globalThis.localStorage)?.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveDesktopToolbarCollapsed(key, collapsed, storage) {
+  try {
+    const target = storage ?? globalThis.localStorage;
+    if (collapsed) target?.setItem(key, "1");
+    else target?.removeItem(key);
+  } catch { /* The toolbar stays usable without storage; it just is not remembered. */ }
+}
+
 export function desktopMergeNoticeTarget(previousRedirect, catalog) {
   const nextRedirect = catalog?.redirects?.default || "";
   if (!nextRedirect || nextRedirect === previousRedirect) return null;

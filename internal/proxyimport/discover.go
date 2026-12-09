@@ -142,6 +142,13 @@ func Locations(platform, home, dataHome, configHome string) []Location {
 			out = append(out, Location{"ClashX Meta", custom, Plain, ""})
 		}
 		out = append(out, Location{"ShadowsocksX-NG", filepath.Join(home, ".ShadowsocksX-NG"), Plain, ""})
+		// 飞鸟加速 on macOS runs Mihomo from
+		// ~/Library/Application Support/com.fnjs.clash/clash/config.yaml.
+		// clashExtra/ beside clash/ is another core the app starts; its
+		// config.yaml is a runtime copy, so the scan root is the clash home.
+		// Windows and Linux builds keep this client's files elsewhere and are
+		// not registered.
+		out = append(out, Location{"飞鸟加速", filepath.Join(dataHome, "com.fnjs.clash", "clash"), Plain, ""})
 		out = append(out, Location{"Vortex (蓝天云 / SakuraCat)", filepath.Join(home, ".config", "com.vortex.helper"), VortexCache, ""})
 		out = append(out, surgeProfileDirectories(home)...)
 	}

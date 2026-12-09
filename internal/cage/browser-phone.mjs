@@ -205,8 +205,10 @@ async function saveLanguage(profile, language) {
   try { settings = JSON.parse(await readFile(file, "utf8")); }
   catch (error) { if (error.code !== "ENOENT") throw new Error("手机浏览器资料暂时无法读取"); }
   settings.intl ??= {};
-  settings.intl.accept_languages = language;
-  settings.intl.selected_languages = language;
+  // A stock Chromium lists the base language after a regional tag (en-US, en).
+  const languages = [...new Set([language, language.split("-")[0]])].join(",");
+  settings.intl.accept_languages = languages;
+  settings.intl.selected_languages = languages;
   const next = file + ".phone-next";
   await writeFile(next, JSON.stringify(settings), { mode: 0o600 });
   await rename(next, file);
@@ -324,7 +326,7 @@ export class PhoneBrowser {
       "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
       "--proxy-server=socks5://127.0.0.1:" + proxy.port, "--proxy-bypass-list=<-loopback>",
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-      "--lang=" + this.language, "--accept-lang=" + this.language, "--user-data-dir=" + data, "about:blank",
+      "--lang=" + this.language, "--user-data-dir=" + data, "about:blank",
     ];
     let display = null;
     if (this.displayFactory) {

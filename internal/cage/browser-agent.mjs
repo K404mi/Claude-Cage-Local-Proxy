@@ -93,8 +93,9 @@ const flags = [
   "--disable-session-crashed-bubble",
   "--window-size=1440,900",
   ...(displaySettings.available ? [] : [`--force-device-scale-factor=${displayScale}`]),
+  // The languages offered to websites come from the profile preferences
+  // written before this service starts.
   `--lang=${process.env.BROWSER_LANG || "en-US"}`,
-  `--accept-lang=${process.env.BROWSER_LANG || "en-US"}`,
 ];
 const freshProfile = !existsSync("/home/cage-browser/profile/Default/Sessions");
 if (freshProfile) flags.push("about:blank");

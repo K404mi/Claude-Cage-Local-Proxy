@@ -123,8 +123,10 @@ def save_language_prefs(profile_dir, lang):
     if not isinstance(intl, dict):
         intl = {}
         data["intl"] = intl
-    intl["accept_languages"] = lang
-    intl["selected_languages"] = lang
+    # A stock Chromium lists the base language after a regional tag (en-US, en).
+    languages = ",".join(dict.fromkeys([lang, lang.split("-")[0]]))
+    intl["accept_languages"] = languages
+    intl["selected_languages"] = languages
     tmp_path = prefs_path.with_name("Preferences.tmp")
     tmp_path.write_text(json.dumps(data), encoding="utf-8")
     os.chmod(tmp_path, 0o600)
@@ -145,7 +147,6 @@ def browser_flags(profile_dir, lang):
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--disable-blink-features=AutomationControlled",
         "--lang=" + lang,
-        "--accept-lang=" + lang,
     ]
 
 

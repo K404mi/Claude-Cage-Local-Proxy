@@ -136,6 +136,17 @@
 .account-desktop-screen {min-height:0;flex:1;overflow:hidden;}
 .account-desktop-screen > div {overflow:hidden !important;}
 .account-desktop-message {position:absolute;inset:auto 8px 8px;background:var(--paper);padding:6px;}
+/* #1529: a numbered Desktop's account toolbar collapses into a narrow rail at
+   the pane's inline end. The rail sits beside the display, never over it, so
+   the remote app's menus stay clear while the display gets the full height. */
+.account-desktop-pane header.desktop-toolbar-collapsible {justify-content:flex-start;}
+.desktop-toolbar-collapsible > .account-desktop-title {margin-inline-end:auto;}
+.account-desktop-pane header > .desktop-toolbar-toggle {width:28px;height:28px;min-height:28px;margin-inline-start:-4px;color:var(--muted);}
+.account-desktop-pane.desktop-toolbar-collapsed {flex-direction:row;}
+.desktop-toolbar-collapsed > .account-desktop-screen {min-width:0;}
+.desktop-toolbar-rail {flex:none;display:flex;flex-direction:column;align-items:center;padding:4px 2px;border-inline-start:1px solid var(--line);background:var(--paper);}
+.desktop-toolbar-rail > .desktop-toolbar-toggle {width:24px;height:28px;min-height:28px;color:var(--muted);}
+.desktop-toolbar-toggle:focus-visible {color:var(--strong);}
 
 .desktop-create-fields {display:grid;gap:8px;padding:6px 8px 10px;}
 .desktop-create-fields.desktop-create-flat {margin:4px 0 6px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--surface, var(--paper));}

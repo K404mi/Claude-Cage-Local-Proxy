@@ -468,16 +468,23 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			return errors.New("节点端口应为 1–65535")
 		}
 		found := false
+		var editedConfig map[string]any
 		for i, n := range p.Sources[index].Nodes {
 			if n.ID == in.NodeID {
 				config := maps.Clone(n.Config)
 				config["server"], config["port"] = server, in.ServerPort
 				p.Sources[index].Nodes[i].Config = config
+				editedConfig = config
 				found = true
 			}
 		}
 		if !found {
 			return errors.New("节点不存在")
+		}
+		if managedproxy.CanAllowLocalUpstreamEdit(p.Sources[index], editedConfig) {
+			p.Sources[index].AllowLocalUpstream = true
+		} else if !managedproxy.IsLocalAddress(server) {
+			p.Sources[index].AllowLocalUpstream = false
 		}
 		if reason := p.BlockedNodes()[in.NodeID]; reason != "" {
 			return managedproxy.ErrLocalProxyNode

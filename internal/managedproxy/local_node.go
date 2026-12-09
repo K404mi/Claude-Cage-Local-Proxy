@@ -146,6 +146,29 @@ func allowLocalUpstreamNode(src Source, cfg map[string]any) bool {
 	return isTrustedLocalUpstreamSource(src) && isAllowedLocalNode(cfg)
 }
 
+// IsLocalAddress reports whether server targets the host loopback, unspecified
+// listener, local hostname, or a local network interface address.
+func IsLocalAddress(server string) bool {
+	local := newLocalServers()
+	return local.contains(server)
+}
+
+// CanAllowLocalUpstreamEdit reports whether an explicit host edit-node
+// operation on src may opt into a local upstream target for node cfg.
+// Only single-node, non-scheduled, non-URL local sources on socks5/http
+// targeting an allowed local address (e.g. 127.0.0.1 / ::1, never 0.0.0.0 / ::)
+// qualify.
+func CanAllowLocalUpstreamEdit(src Source, cfg map[string]any) bool {
+	if strings.TrimSpace(src.URL) != "" || src.Interval != 0 || len(src.Nodes) != 1 || len(src.Relays) != 0 {
+		return false
+	}
+	if !isAllowedLocalNode(cfg) {
+		return false
+	}
+	server, _ := cfg["server"].(string)
+	return IsLocalAddress(server)
+}
+
 // BlockedNodes also covers imported dialer dependencies. Retain the original
 // records and IDs so that a user can inspect and replace their saved routes.
 func (s Store) BlockedNodes() map[string]string {

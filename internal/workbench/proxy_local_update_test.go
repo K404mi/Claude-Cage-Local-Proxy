@@ -281,4 +281,71 @@ func TestWorkbenchLocalUpstreamTrustBoundary(t *testing.T) {
 	if err := s.changeProxy("edit-node", proxyInput{ID: manualSrc.ID, NodeID: manualSrc.Nodes[0].ID, Server: "0.0.0.0", ServerPort: 10809}, nil); !errors.Is(err, managedproxy.ErrLocalProxyNode) {
 		t.Fatalf("edit-node on trusted manual local source accepted 0.0.0.0: %v", err)
 	}
+
+	// Single-node manual socks5 source initially imported with a public IP can switch to 127.0.0.1 via edit-node,
+	// and switching back to a public IP clears AllowLocalUpstream without blocking a later switch back.
+	remoteManualJSON := `{"proxies":[{"name":"us_lisa","type":"socks5","server":"203.0.113.55","port":10808}]}`
+	if err := s.changeProxy("import", proxyInput{Name: "MyReality", Content: remoteManualJSON, AllowLocalUpstream: true}, nil); err != nil {
+		t.Fatalf("manual remote socks5 import failed: %v", err)
+	}
+	p, err = managedproxy.Load(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var myReality managedproxy.Source
+	for _, src := range p.Sources {
+		if src.Name == "MyReality" {
+			myReality = src
+			break
+		}
+	}
+	if myReality.ID == "" || myReality.AllowLocalUpstream || len(myReality.Nodes) != 1 {
+		t.Fatalf("expected initial remote manual source with AllowLocalUpstream=false: %+v", myReality)
+	}
+	if err := s.changeProxy("edit-node", proxyInput{ID: myReality.ID, NodeID: myReality.Nodes[0].ID, Server: "127.0.0.1", ServerPort: 10808}, nil); err != nil {
+		t.Fatalf("edit-node switching manual single-node socks5 to 127.0.0.1 failed: %v", err)
+	}
+	p, err = managedproxy.Load(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range p.Sources {
+		if src.ID == myReality.ID {
+			if !src.AllowLocalUpstream || src.Nodes[0].Config["server"] != "127.0.0.1" {
+				t.Fatalf("expected AllowLocalUpstream=true and server=127.0.0.1, got %+v", src)
+			}
+		}
+	}
+	if err := s.changeProxy("edit-node", proxyInput{ID: myReality.ID, NodeID: myReality.Nodes[0].ID, Server: "203.0.113.55", ServerPort: 10808}, nil); err != nil {
+		t.Fatalf("edit-node switching back to remote IP failed: %v", err)
+	}
+	p, err = managedproxy.Load(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range p.Sources {
+		if src.ID == myReality.ID && src.AllowLocalUpstream {
+			t.Fatalf("expected AllowLocalUpstream cleared after editing back to remote IP: %+v", src)
+		}
+	}
+
+	// Single-node local non-socks5/http source must still reject 127.0.0.1 via edit-node.
+	ssYAML := `proxies: [{name: ss-one, type: ss, server: 203.0.113.66, port: 8388, cipher: aes-128-gcm, password: secret}]`
+	if err := s.changeProxy("import", proxyInput{Name: "ss-manual", Content: ssYAML}, nil); err != nil {
+		t.Fatalf("single-node ss import failed: %v", err)
+	}
+	p, err = managedproxy.Load(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ssSrc managedproxy.Source
+	for _, src := range p.Sources {
+		if src.Name == "ss-manual" {
+			ssSrc = src
+			break
+		}
+	}
+	if err := s.changeProxy("edit-node", proxyInput{ID: ssSrc.ID, NodeID: ssSrc.Nodes[0].ID, Server: "127.0.0.1", ServerPort: 8388}, nil); !errors.Is(err, managedproxy.ErrLocalProxyNode) {
+		t.Fatalf("edit-node on single-node ss source accepted 127.0.0.1: %v", err)
+	}
 }
